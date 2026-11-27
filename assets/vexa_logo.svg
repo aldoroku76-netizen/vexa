@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <!-- Chamfered Brutalist Plate -->
+  <polygon points="122,30 390,30 482,122 482,390 390,482 122,482 30,390 30,122" fill="#09090B" stroke="#27272A" stroke-width="12"/>
+  <!-- Telemetry Corner Brackets -->
+  <polyline points="76,122 76,76 122,76" fill="none" stroke="#71717A" stroke-width="8"/>
+  <polyline points="390,76 436,76 436,122" fill="none" stroke="#71717A" stroke-width="8"/>
+  <polyline points="76,390 76,436 122,436" fill="none" stroke="#71717A" stroke-width="8"/>
+  <polyline points="390,436 436,436 436,390" fill="none" stroke="#71717A" stroke-width="8"/>
+  <!-- Hex Core -->
+  <polygon points="393,177 393,335 256,414 119,335 119,177 256,98" fill="#121215" stroke="#3F3F46" stroke-width="8"/>
+  <!-- Acid Lime Vector V-Blade -->
+  <polygon points="128,138 176,138 256,333 336,138 384,138 276,389 236,389" fill="#CCFF00"/>
+  <!-- Horizontal Scanner Slit & Laser -->
+  <rect x="102" y="245" width="308" height="24" fill="#121215"/>
+  <line x1="112" y1="257" x2="400" y2="257" stroke="#FAFAFA" stroke-width="9"/>
+  <!-- Core Memory Node -->
+  <polygon points="256,146 284,174 256,202 228,174" fill="#FAFAFA"/>
+</svg>

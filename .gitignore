@@ -1,0 +1,37 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Forensic outputs, logs & archives
+logs/
+forensic_dumps/
+docs/
+*.log
+*_report.json
+*_audit.json
+*.zip
+
+# AI / Prompt / Audit artifacts
+ANTIGRAVITY_AGENT_PROMPT.md
+*PROMPT*.md
+*AUDIT*.md
+*WALKTHROUGH*.md
+*NOTES*.md
+*Preview.png
+.agent/
+.claude/
+
+# Third-party binary tools & local portable EXE
+bin/
+bin/**/*.exe
+bin/**/*.dll
+bin/die/db/
+bin/Detect It Easy/
+bin/PE - Bear/
+VEXA_Forensic_Suite.exe

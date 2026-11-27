@@ -1,0 +1,198 @@
+import os
+import struct
+import time
+
+import pytest
+
+from vexa import __version__, get_resource_path
+from vexa.cli import main as cli_main
+from vexa.report_generator import generate_html_report
+from vexa.sec_auditor_core import BinarySecurityAuditor
+
+
+def _build_synthetic_pe64(
+    out_path: str,
+    dll_chars: int,
+    apis_by_dll: list[tuple[str, list[str]]],
+    extra_rdata: bytes = b"",
+    make_callsites: bool = True,
+) -> None:
+    """Build a valid minimal PE32+ executable with IAT imports and .text FF 15 call-sites."""
+    file_align = 0x200
+    sec_align = 0x1000
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+
+    desc_size = (len(apis_by_dll) + 1) * 20
+    ptr_cursor = desc_size
+    desc_records = []
+    for dll_name, fn_names in apis_by_dll:
+        ilt_off = ptr_cursor
+        ptr_cursor += (len(fn_names) + 1) * 8
+        iat_off = ptr_cursor
+        ptr_cursor += (len(fn_names) + 1) * 8
+        desc_records.append((dll_name, fn_names, ilt_off, iat_off))
+
+    str_cursor = max(ptr_cursor + 16, 0x300)
+    rdata = bytearray(0x2000)
+    first_iat_slot_rvas: dict[str, int] = {}
+
+    for d_idx, (dll_name, fn_names, ilt_off, iat_off) in enumerate(desc_records):
+        dll_b = dll_name.encode("ascii") + b"\x00"
+        rdata[str_cursor:str_cursor + len(dll_b)] = dll_b
+        dll_rva = rdata_rva + str_cursor
+        str_cursor += len(dll_b)
+
+        for f_idx, fn in enumerate(fn_names):
+            if str_cursor % 2:
+                str_cursor += 1
+            hn_rva = rdata_rva + str_cursor
+            fn_b = b"\x00\x00" + fn.encode("ascii") + b"\x00"
+            rdata[str_cursor:str_cursor + len(fn_b)] = fn_b
+            str_cursor += len(fn_b)
+            slot_off = iat_off + f_idx * 8
+            struct.pack_into("<Q", rdata, ilt_off + f_idx * 8, hn_rva)
+            struct.pack_into("<Q", rdata, slot_off, hn_rva)
+            first_iat_slot_rvas[fn] = rdata_rva + slot_off
+
+        struct.pack_into("<IIIII", rdata, d_idx * 20, rdata_rva + ilt_off, 0, 0, dll_rva, rdata_rva + iat_off)
+
+    if extra_rdata:
+        if str_cursor % 16:
+            str_cursor += 16 - (str_cursor % 16)
+        need = str_cursor + len(extra_rdata) + 64
+        if need > len(rdata):
+            rdata.extend(b"\x00" * (need - len(rdata)))
+        rdata[str_cursor:str_cursor + len(extra_rdata)] = extra_rdata
+
+    text = bytearray(0x200)
+    if make_callsites:
+        pos = 0
+        for slot_rva in first_iat_slot_rvas.values():
+            ins_rva = text_rva + pos
+            disp32 = slot_rva - (ins_rva + 6)
+            text[pos:pos + 2] = b"\xFF\x15"
+            struct.pack_into("<i", text, pos + 2, disp32)
+            pos += 8
+        text[pos] = 0xC3
+    else:
+        text[0] = 0xC3
+
+    rdata_raw = ((len(rdata) + file_align - 1) // file_align) * file_align
+    rdata_bytes = bytes(rdata).ljust(rdata_raw, b"\x00")
+    rdata_vsize = ((len(rdata_bytes) + sec_align - 1) // sec_align) * sec_align
+
+    dos = bytearray(0x80)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, 0x80)
+    coff = struct.pack("<HHIIIHH", 0x8664, 2, 1700000000, 0, 0, 0xF0, 0x0022)
+    opt = bytearray(0xF0)
+    size_of_headers = 0x400
+    size_of_image = rdata_rva + rdata_vsize
+    struct.pack_into("<HBB", opt, 0, 0x20B, 14, 0)
+    struct.pack_into("<IIIII", opt, 4, 0x200, rdata_raw, 0, text_rva, text_rva)
+    struct.pack_into("<QII", opt, 24, 0x140000000, sec_align, file_align)
+    struct.pack_into("<HHHHHH", opt, 40, 6, 0, 0, 0, 6, 0)
+    struct.pack_into("<IIII", opt, 56, size_of_image, size_of_headers, 0, 3)
+    struct.pack_into("<HH", opt, 70, dll_chars, 0)
+    struct.pack_into("<QQQQ", opt, 72, 0x100000, 0x1000, 0x100000, 0x1000)
+    struct.pack_into("<II", opt, 104, 0, 16)
+    struct.pack_into("<II", opt, 120, rdata_rva, desc_size)
+
+    text_raw_off = size_of_headers
+    rdata_raw_off = text_raw_off + len(text)
+    sec1 = struct.pack("<8sIIIIIIHHI", b".text\x00\x00\x00", 0x1000, text_rva, len(text), text_raw_off, 0, 0, 0, 0, 0x60000020)
+    sec2 = struct.pack("<8sIIIIIIHHI", b".rdata\x00\x00", rdata_vsize, rdata_rva, len(rdata_bytes), rdata_raw_off, 0, 0, 0, 0, 0x40000040)
+
+    hdr = (bytes(dos) + b"PE\x00\x00" + coff + bytes(opt) + sec1 + sec2).ljust(size_of_headers, b"\x00")
+    with open(out_path, "wb") as fh:
+        fh.write(hdr + bytes(text) + rdata_bytes)
+
+
+def test_shannon_entropy_bounds_and_stratified_speed() -> None:
+    assert BinarySecurityAuditor.calculate_shannon_entropy(b"") == 0.0
+    assert BinarySecurityAuditor.calculate_shannon_entropy(b"\x00" * 4096) == 0.0
+    big_buf = os.urandom(512 * 1024)
+    t0 = time.perf_counter()
+    h = BinarySecurityAuditor.calculate_shannon_entropy(memoryview(big_buf))
+    elapsed = time.perf_counter() - t0
+    assert 7.8 <= h <= 8.0
+    assert elapsed < 1.0
+
+
+def test_resource_resolver_finds_icon() -> None:
+    ico = get_resource_path(os.path.join("assets", "vexa_logo.ico"))
+    assert os.path.isfile(ico)
+
+
+def test_unsigned_benign_pe_not_flagged_critical(tmp_path) -> None:
+    benign_path = str(tmp_path / "IndyTool_Unsigned.exe")
+    _build_synthetic_pe64(
+        benign_path,
+        dll_chars=0x0000,
+        apis_by_dll=[
+            ("KERNEL32.dll", ["VirtualAlloc", "CreateThread"]),
+            ("WINHTTP.dll", ["WinHttpOpen"]),
+            ("msvcrt.dll", ["strcpy"]),
+            ("CustomEngine3rd.dll", ["InitEngine"]),
+        ],
+        extra_rdata=b"http://telemetry.localtest.invalid/check\x00",
+    )
+    res = BinarySecurityAuditor.audit_pe_fast_triage(benign_path, run_die=False)
+    assert res["risk_tier"] != "CRITICAL"
+    assert res["file_status_detail"] == "UNSIGNED_APP_NO_PROOF"
+    vuln_ids = {v["vuln_id"] for v in res["vulnerabilities"]}
+    for vid in ("VUNE-DEP-OFF", "VUNE-ASLR-OFF", "VUNE-CFG-OFF", "VUNE-NO-GS-COOKIE", "VUNE-UNSAFE-CRT-API", "VUNE-DLL-HIJACK-SURFACE", "VUNE-CLEARTEXT-HTTP"):
+        assert vid in vuln_ids
+
+
+def test_verified_malicious_pe_proof_and_caching(tmp_path) -> None:
+    mal_path = str(tmp_path / "Dropper_VerifiedProof.exe")
+    _build_synthetic_pe64(
+        mal_path,
+        dll_chars=0x8160,
+        apis_by_dll=[("KERNEL32.dll", ["WriteProcessMemory", "CreateRemoteThread"])],
+        extra_rdata=b"vssadmin.exe delete shadows /all /quiet\x00https://discord.com/api/webhooks/123456789012/AbCdEfGhIjKlMnOpQr\x00",
+    )
+    triage = BinarySecurityAuditor.audit_pe_fast_triage(mal_path, run_die=False)
+    assert triage["risk_tier"] == "CRITICAL"
+    assert triage["file_status_detail"] == "VERIFIED_MALICIOUS"
+    proof_ids = {p["proof_id"] for p in triage["evidence_proofs"]}
+    assert {"HOSTILE_CMD_STRING_PROOF", "STEALER_TARGET_PROOF", "VERIFIED_IAT_CODE_XREF"}.issubset(proof_ids)
+
+    a1 = BinarySecurityAuditor.get_cached(mal_path)
+    a2 = BinarySecurityAuditor.get_cached(mal_path)
+    assert a1 is a2
+    hdrs = a1.inspect_pe_headers()
+    dossier = hdrs.get("pe_bear_dossier") or {}
+    assert dossier.get("general", {}).get("layout_mode") == "DISK_RAW_PE"
+    assert dossier.get("imports", {}).get("dll_count", 0) >= 1
+
+
+def test_html_report_escapes_script_tags() -> None:
+    html_out = generate_html_report(
+        single_report={
+            "pesieve": {
+                "status": "timeout",
+                "scan_profile": "standard",
+                "returncode": -1,
+                "message": "timeout <script>alert(1)</script>",
+                "report": {},
+            }
+        }
+    )
+    assert "<script>alert(1)</script>" not in html_out
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+
+
+def test_cli_version_and_no_em_dash() -> None:
+    assert __version__ == "3.2.0"
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["--version"])
+    assert exc.value.code == 0
+
+    pkg_dir = os.path.join(os.path.dirname(__file__), "..", "src", "vexa")
+    for fname in os.listdir(pkg_dir):
+        if fname.endswith(".py"):
+            with open(os.path.join(pkg_dir, fname), encoding="utf-8") as fh:
+                assert "\u2014" not in fh.read(), f"Unexpected U+2014 em-dash in {fname}"
