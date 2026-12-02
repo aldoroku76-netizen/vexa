@@ -1,0 +1,452 @@
+(() => {
+  "use strict";
+
+  const LAYER_INFO = {
+    1: {
+      name: "Layer 1: Static & Stratified Entropy",
+      desc: "Zero-copy memory-mapped section parsing, 4MB chunked SHA-256 and MD5, Detect-It-Easy packer detection, and 256KB stratified Shannon entropy profiling.",
+    },
+    2: {
+      name: "Layer 2: Headers, IAT & MITRE Mapping",
+      desc: "Authenticode signature validation, Import Address Table analysis, Imphash calculation, security mitigation flags, and MITRE ATT&CK technique correlation.",
+    },
+    3: {
+      name: "Layer 3: PE-sieve In-Memory Inspection",
+      desc: "Live Ring-3 process memory scan detecting code patches, inline hooks, replaced modules, implanted PEs, and shellcode artifacts.",
+    },
+    4: {
+      name: "Layer 4: OS Token & Registry Posture",
+      desc: "Process token privilege evaluation, kernel driver verification, Windows Defender exclusions, Secure Boot / HVCI posture, and startup autoruns.",
+    },
+    5: {
+      name: "Layer 5: DRM vs Threat Correlation Matrix",
+      desc: "Proof-gated separation between commercial DRM virtualization (Denuvo/VMProtect) and verified malware or ransomware indicators.",
+    },
+  };
+
+  let appState = { report: null, folderReport: null, processes: [], selectedLayer: 1 };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    setTimeout(() => {
+      el.hidden = true;
+    }, 3200);
+  }
+
+  function initLenis() {
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced && typeof window.Lenis === "function") {
+      new window.Lenis({ autoRaf: true });
+    }
+  }
+
+  function switchTab(tabId) {
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.tab === tabId);
+    });
+    document.querySelectorAll(".panel").forEach((panel) => {
+      panel.classList.toggle("is-active", panel.id === `panel-${tabId}`);
+    });
+  }
+
+  function updateAnatomyDetail(layerNum) {
+    appState.selectedLayer = layerNum;
+    const info = LAYER_INFO[layerNum] || LAYER_INFO[1];
+    $("anatomy-layer-name").textContent = info.name;
+    $("anatomy-layer-desc").textContent = info.desc;
+
+    document.querySelectorAll(".iso-layer").forEach((g) => {
+      g.classList.toggle("is-selected", Number(g.dataset.layer) === layerNum);
+    });
+
+    const rep = appState.report;
+    let status = "IDLE";
+    let meta = "Run audit to populate live telemetry for this layer.";
+    if (rep) {
+      if (layerNum === 1 && rep.static) {
+        status = rep.static.denuvo_residual_likely ? "WARN" : "PASS";
+        meta = `Entropy: ${rep.static.overall_entropy}/8.0 | Sections: ${(rep.static.sections || []).length} | >=7.5: ${rep.static.high_entropy_gt75_mb} MB`;
+      } else if (layerNum === 2 && rep.headers) {
+        const tampered = rep.headers.signature_tampered;
+        status = tampered ? "THREAT" : "PASS";
+        meta = `Sig: ${rep.headers.signature_status} | VUNEs: ${(rep.headers.vune_counts || {}).total || 0} | MITRE: ${(rep.mitre_attack || []).length}`;
+      } else if (layerNum === 3 && rep.pesieve) {
+        status = rep.pesieve.status === "skipped" ? "SKIPPED" : "PASS";
+        meta = rep.pesieve.reason || `Status: ${rep.pesieve.status}`;
+      } else if (layerNum === 4 && rep.system_audit) {
+        status = "PASS";
+        const posture = rep.system_audit.security_posture || {};
+        meta = `Posture: ${posture.posture_verdict || "-"} | Drivers: ${(rep.system_audit.kernel_drivers || {}).total_loaded_drivers || 0}`;
+      } else if (layerNum === 5 && rep.drm_vs_malware) {
+        const tier = String(rep.drm_vs_malware.risk_tier || "CLEAN").toUpperCase();
+        status = tier === "CRITICAL" || tier === "HIGH" ? "THREAT" : "PASS";
+        meta = `Threat Score: ${rep.drm_vs_malware.malware_risk_score || 0}/100 | DRM Score: ${rep.drm_vs_malware.drm_confidence_score || 0}/100`;
+      }
+    }
+    $("anatomy-status").textContent = status;
+    $("anatomy-layer-meta").textContent = meta;
+    $("anatomy-active-pill").textContent = `Layer ${layerNum}: ${status}`;
+  }
+
+  function renderGauge(score, tone) {
+    const arc = $("gauge-arc");
+    const clamped = Math.max(0, Math.min(100, Number(score || 0)));
+    const circumference = 314.16;
+    arc.style.strokeDashoffset = String(circumference - (clamped / 100) * circumference);
+    arc.style.stroke = tone === "threat" ? "var(--accent-danger)" : tone === "warn" ? "var(--accent-warn)" : "var(--accent-lime)";
+    $("verdict-score").textContent = String(clamped);
+  }
+
+  function getCustodyInputs() {
+    return {
+      case_id: $("custody-case").value.trim(),
+      examiner: $("custody-examiner").value.trim(),
+      acquisition_utc: $("custody-utc").value.trim(),
+    };
+  }
+
+  function renderAudit(payload) {
+    const rep = payload.report || {};
+    appState.report = rep;
+    const cust = payload.custody || {};
+    if (cust.case_id) $("custody-case").value = cust.case_id;
+    if (cust.examiner) $("custody-examiner").value = cust.examiner;
+    if (cust.acquisition_utc) $("custody-utc").value = cust.acquisition_utc;
+
+    const s = rep.static || {};
+    const h = rep.headers || {};
+    const drm = rep.drm_vs_malware || {};
+    const mitre = rep.mitre_attack || [];
+
+    $("custody-sha256").textContent = s.sha256 || "-";
+    $("custody-md5").textContent = s.md5 || "-";
+    $("custody-imphash").textContent = h.imphash || "-";
+
+    $("btn-copy-sha256").disabled = !s.sha256;
+    $("btn-export-menu").disabled = false;
+    $("btn-open-pebear").disabled = !(s.file_path);
+
+    const score = Number(drm.malware_risk_score || 0);
+    const drmScore = Number(drm.drm_confidence_score || 0);
+    const tier = String(drm.risk_tier || "CLEAN").toUpperCase();
+
+    let tone = "clean";
+    let title = "CLEAN";
+    let actions = ["No verified malware proof detected across completed layers.", "Export HTML report to archive audit trail."];
+    if (tier === "CRITICAL" || tier === "HIGH" || h.signature_tampered || score >= 50) {
+      tone = "threat";
+      title = "HIGH-RISK THREAT";
+      actions = [
+        "Isolate sample inside an offline virtual machine before any execution.",
+        "Inspect flagged IAT APIs, PE-sieve implants, and MITRE ATT&CK evidence.",
+        "Verify Authenticode status and SHA-256 against publisher records.",
+      ];
+    } else if (drmScore >= 40 || s.denuvo_residual_likely || drm.file_status_detail === "UNSIGNED_APP_NO_PROOF") {
+      tone = "warn";
+      title = "COMMERCIAL DRM / VM PROTECTED";
+      actions = [
+        "High entropy or virtualization matches commercial packers/DRM without confirmed malware proof.",
+        "Confirm hash reputation and review network/registry activity during sandbox launch.",
+      ];
+    }
+
+    const vCard = $("verdict-card");
+    vCard.classList.remove("tone-clean", "tone-warn", "tone-threat");
+    vCard.classList.add(`tone-${tone}`);
+    $("verdict-title").textContent = title;
+    $("verdict-desc").textContent = drm.plain_summary || "Forensic audit finished.";
+    $("verdict-actions").innerHTML = actions.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
+    renderGauge(score, tone);
+
+    // MITRE table
+    $("mitre-count-pill").textContent = `${mitre.length} technique${mitre.length === 1 ? "" : "s"}`;
+    const mBody = $("overview-mitre-body");
+    mBody.innerHTML = mitre.length
+      ? mitre
+          .map(
+            (m) => `<tr>
+              <td class="mono">${escapeHtml(m.technique_id)}</td>
+              <td>${escapeHtml(m.tactic)}</td>
+              <td>${escapeHtml(m.name)}</td>
+              <td><span class="badge badge-${escapeHtml(String(m.severity || "low").toLowerCase())}">${escapeHtml(m.severity)}</span></td>
+              <td>${escapeHtml(m.source_layer)}</td>
+              <td>${escapeHtml(m.evidence)}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="6" class="empty-cell">No MITRE ATT&amp;CK indicators triggered.</td></tr>';
+
+    // Sections tab
+    $("die-banner").textContent = `Entropy: ${s.overall_entropy || 0}/8.0 | >=7.5b/B: ${s.high_entropy_gt75_mb || 0} MB | DIE: ${(s.die_protections || []).join(", ") || "None"}`;
+    const secBody = $("sections-body");
+    const secs = s.sections || [];
+    secBody.innerHTML = secs.length
+      ? secs
+          .map(
+            (sec, idx) => `<tr data-sec-idx="${idx}">
+              <td class="mono">${escapeHtml(sec.name)}</td>
+              <td class="mono">${escapeHtml(sec.va)}</td>
+              <td class="mono">${Number(sec.vsize || 0).toLocaleString()}</td>
+              <td class="mono">${Number(sec.rsize || 0).toLocaleString()}</td>
+              <td class="mono">${escapeHtml(sec.entropy)}</td>
+              <td class="mono">${escapeHtml(sec.perms)}</td>
+              <td>${escapeHtml(sec.verdict)}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="7" class="empty-cell">No PE sections extracted.</td></tr>';
+
+    secBody.querySelectorAll("tr[data-sec-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const sec = secs[Number(tr.dataset.secIdx)];
+        if (sec) $("section-inspector").textContent = sec.inspector_detail || JSON.stringify(sec, null, 2);
+      });
+    });
+
+    // Headers / PE-sieve / Sys / Matrix JSON
+    $("headers-banner").textContent = `Sig: ${h.signature_status || "-"} | Imphash: ${h.imphash || "-"} | VUNEs: ${(h.vune_counts || {}).total || 0}`;
+    $("headers-json").textContent = JSON.stringify(h, null, 2);
+    $("pesieve-banner").textContent = `PE-sieve Status: ${(rep.pesieve || {}).status || "skipped"}`;
+    $("pesieve-json").textContent = JSON.stringify(rep.pesieve || {}, null, 2);
+    $("sys-json").textContent = JSON.stringify(rep.system_audit || {}, null, 2);
+
+    $("drm-score-val").textContent = String(drmScore);
+    $("threat-score-val").textContent = String(score);
+    $("drm-list").innerHTML = (drm.drm_indicators || []).length
+      ? drm.drm_indicators.map((x) => `<li>${escapeHtml(x)}</li>`).join("")
+      : '<li class="empty-cell">None observed</li>';
+    $("threat-list").innerHTML = (drm.malware_indicators || []).length
+      ? drm.malware_indicators.map((x) => `<li>${escapeHtml(x)}</li>`).join("")
+      : '<li class="empty-cell">None observed</li>';
+    $("matrix-json").textContent = JSON.stringify(drm, null, 2);
+
+    updateAnatomyDetail(appState.selectedLayer);
+  }
+
+  function renderFolder(payload) {
+    const f = payload.folder_report || {};
+    appState.folderReport = f;
+    $("btn-export-menu").disabled = false;
+    const stats = f.stats || {};
+    $("folder-banner").textContent = `${f.overall_verdict || "COMPLETED"} | PE: ${stats.pe_files_scanned || 0} | Scripts: ${stats.script_files_scanned || 0} | VUNEs: ${stats.total_vunes_found || 0}`;
+    const files = f.files || [];
+    $("folder-body").innerHTML = files.length
+      ? files
+          .map(
+            (item) => `<tr data-file-path="${escapeHtml(item.file_path || "")}">
+              <td class="mono">${escapeHtml(item.risk_score)}</td>
+              <td><span class="badge badge-${escapeHtml(String(item.risk_tier || "low").toLowerCase())}">${escapeHtml(item.risk_tier)}</span></td>
+              <td class="mono">${escapeHtml(item.relative_path || item.file_name)}</td>
+              <td>${escapeHtml(item.kind)}</td>
+              <td>${escapeHtml(item.signature_status || "-")}</td>
+              <td class="mono">${escapeHtml(item.overall_entropy || "-")}</td>
+              <td>${escapeHtml((item.findings || []).slice(0, 2).join("; "))}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="7" class="empty-cell">No executable, script, or config files found in directory.</td></tr>';
+
+    $("folder-body").querySelectorAll("tr[data-file-path]").forEach((tr) => {
+      tr.addEventListener("dblclick", () => {
+        const p = tr.dataset.filePath;
+        if (p) {
+          $("target-input").value = p;
+          switchTab("overview");
+          runFullAudit();
+        }
+      });
+    });
+    switchTab("folder");
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function runFullAudit() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const res = await window.pywebview.api.run_full_audit($("target-input").value, $("pid-input").value, getCustodyInputs());
+    if (!res.started && res.message) showToast(res.message);
+  }
+
+  async function loadProcesses() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    $("proc-table-body").innerHTML = '<tr><td colspan="3" class="empty-cell">Enumerating active processes...</td></tr>';
+    appState.processes = await window.pywebview.api.list_processes();
+    renderProcesses($("proc-filter-input").value);
+  }
+
+  function renderProcesses(filter) {
+    const q = (filter || "").trim().toLowerCase();
+    const rows = appState.processes.filter(
+      (p) => !q || String(p.pid).includes(q) || (p.name || "").toLowerCase().includes(q) || (p.exe || "").toLowerCase().includes(q)
+    );
+    const body = $("proc-table-body");
+    body.innerHTML = rows.length
+      ? rows
+          .slice(0, 250)
+          .map(
+            (p) => `<tr data-pid="${escapeHtml(p.pid)}" data-exe="${escapeHtml(p.exe || "")}">
+              <td class="mono">${escapeHtml(p.pid)}</td>
+              <td class="mono">${escapeHtml(p.name)}</td>
+              <td class="mono">${escapeHtml(p.exe || "[System / Protected]")}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="3" class="empty-cell">No matching processes found.</td></tr>';
+
+    body.querySelectorAll("tr[data-pid]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        $("pid-input").value = tr.dataset.pid;
+        if (tr.dataset.exe && !$("target-input").value.trim()) {
+          $("target-input").value = tr.dataset.exe;
+        }
+        $("proc-modal").hidden = true;
+        showToast(`Attached PID ${tr.dataset.pid}`);
+      });
+    });
+  }
+
+  // Callbacks pushed by Python bridge
+  window.vexaOnProgress = (ev) => {
+    $("status-message").textContent = ev.message || "";
+    $("status-pct").textContent = `${Math.round(ev.percent || 0)}%`;
+    $("progress-fill").style.width = `${ev.percent || 0}%`;
+    document.querySelectorAll("#stepper-track .step").forEach((el) => {
+      const idx = Number(el.dataset.step);
+      el.classList.toggle("is-done", ev.stage > idx || (!ev.active && ev.percent >= 100));
+      el.classList.toggle("is-active", ev.active && ev.stage === idx);
+    });
+  };
+  window.vexaOnAuditComplete = renderAudit;
+  window.vexaOnFolderComplete = renderFolder;
+  window.vexaOnError = (err) => showToast(err.message || "Forensic error occurred");
+  window.vexaOnIdle = () => {};
+  window.vexaOnFileDropped = (info) => {
+    if (info && info.path) {
+      $("target-input").value = info.path;
+      showToast(`Loaded target: ${info.path}`);
+      if (info.is_dir) {
+        window.pywebview.api.run_folder_triage(info.path);
+      } else {
+        runFullAudit();
+      }
+    }
+  };
+
+  function bindEvents() {
+    document.querySelectorAll("#tab-bar .tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    document.querySelectorAll(".iso-layer").forEach((g) => {
+      const idx = Number(g.dataset.layer);
+      g.addEventListener("mouseenter", () => updateAnatomyDetail(idx));
+      g.addEventListener("click", () => updateAnatomyDetail(idx));
+      g.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") updateAnatomyDetail(idx);
+      });
+    });
+
+    $("btn-browse").addEventListener("click", async () => {
+      const res = await window.pywebview.api.browse_pe();
+      if (res && res.path) $("target-input").value = res.path;
+    });
+
+    $("btn-batch-triage").addEventListener("click", async () => {
+      const res = await window.pywebview.api.browse_folder();
+      if (res && res.path) {
+        $("target-input").value = res.path;
+        window.pywebview.api.run_folder_triage(res.path);
+      }
+    });
+
+    $("btn-run-audit").addEventListener("click", runFullAudit);
+    $("target-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runFullAudit();
+    });
+
+    document.querySelectorAll(".layer-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const res = await window.pywebview.api.run_single_layer(Number(btn.dataset.layer), $("target-input").value, $("pid-input").value);
+        if (!res.started && res.message) showToast(res.message);
+      });
+    });
+
+    $("btn-pick-proc").addEventListener("click", () => {
+      $("proc-modal").hidden = false;
+      loadProcesses();
+    });
+    $("btn-close-proc").addEventListener("click", () => {
+      $("proc-modal").hidden = true;
+    });
+    $("btn-refresh-proc").addEventListener("click", loadProcesses);
+    $("proc-filter-input").addEventListener("input", (e) => renderProcesses(e.target.value));
+
+    $("btn-copy-sha256").addEventListener("click", async () => {
+      const sha = $("custody-sha256").textContent.trim();
+      const res = await window.pywebview.api.copy_to_clipboard(sha);
+      showToast(res.ok ? "SHA-256 copied to clipboard" : res.message || "Copy failed");
+    });
+
+    $("btn-open-pebear").addEventListener("click", async () => {
+      const res = await window.pywebview.api.open_pebear($("target-input").value);
+      if (!res.ok && res.message) showToast(res.message);
+    });
+
+    const drop = $("export-dropdown");
+    $("btn-export-menu").addEventListener("click", () => {
+      drop.classList.toggle("is-open");
+    });
+    document.addEventListener("click", (e) => {
+      if (!drop.contains(e.target)) drop.classList.remove("is-open");
+    });
+    document.querySelectorAll(".dropdown-item").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        drop.classList.remove("is-open");
+        const res = await window.pywebview.api.export_report(btn.dataset.export, getCustodyInputs());
+        if (res.ok) showToast(`Saved: ${res.path}`);
+        else if (!res.cancelled && res.message) showToast(res.message);
+      });
+    });
+
+    const dz = $("target-dropzone");
+    ["dragenter", "dragover"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dz.classList.add("is-drag-over");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dz.classList.remove("is-drag-over");
+      });
+    });
+  }
+
+  window.addEventListener("pywebviewready", async () => {
+    if (window.pywebview && window.pywebview.api) {
+      const st = await window.pywebview.api.get_initial_state();
+      if (st && st.custody) {
+        $("custody-case").value = st.custody.case_id || "";
+        $("custody-examiner").value = st.custody.examiner || "";
+        $("custody-utc").value = st.custody.acquisition_utc || "";
+      }
+    }
+  });
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initLenis();
+    bindEvents();
+    updateAnatomyDetail(1);
+  });
+})();

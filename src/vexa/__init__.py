@@ -3,7 +3,7 @@
 from vexa.resource_resolver import get_resource_path
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
-__version__ = "3.2.0"
+__version__ = "4.0.0"
 
 __all__ = [
     "__version__",

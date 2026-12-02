@@ -7,6 +7,7 @@ import sys
 from typing import Any, Dict, Optional, Sequence
 
 from vexa import __version__
+from vexa.core.mitre_mapper import map_to_mitre_attack
 from vexa.report_generator import export_documentation_bundle
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
@@ -17,7 +18,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description="VEXA Forensic Suite - Windows PE, DRM virtualization, and runtime memory auditor",
     )
     parser.add_argument("--version", action="version", version=f"vexa-forensic-suite {__version__}")
-    parser.add_argument("--gui", action="store_true", help="Launch the interactive Tkinter forensic workstation")
+    parser.add_argument("--gui", action="store_true", help="Launch the native WebView2 Enterprise DFIR workstation")
+    parser.add_argument("--legacy-gui", action="store_true", help="Launch the legacy Tkinter forensic workstation")
     parser.add_argument("--cli", action="store_true", help="Force headless CLI mode without launching GUI")
     parser.add_argument("--pe", metavar="PATH", help="Run static, header/VUNE, and posture audit on a PE binary")
     parser.add_argument("--pid", type=int, metavar="PID", help="Optional live PID for Layer 3 PE-sieve and Layer 4 token audit")
@@ -34,11 +36,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     run_headless = bool(args.cli or args.pe or args.folder)
-    if args.gui or not run_headless:
+    if args.legacy_gui:
         from vexa.app_gui import VexaForensicApp
 
         app = VexaForensicApp()
         app.mainloop()
+        return 0
+
+    if args.gui or not run_headless:
+        from vexa.ui.web_bridge import launch_webview_gui
+
+        launch_webview_gui()
         return 0
 
     if args.cli and not args.pe and not args.folder:
@@ -77,12 +85,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pesieve_res if args.pid else None,
             sys_res,
         )
+        mitre_res = map_to_mitre_attack(
+            static_res,
+            hdr_res,
+            pesieve_res if args.pid else None,
+            sys_res,
+        )
         single_report = {
             "static": static_res,
             "headers": hdr_res,
             "pesieve": pesieve_res,
             "system_audit": sys_res,
             "drm_vs_malware": matrix_res,
+            "mitre_attack": mitre_res,
         }
 
     if args.folder:

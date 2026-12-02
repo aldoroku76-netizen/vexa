@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VEXA v4.0.0 // Digital Forensics & DRM Research Suite</title>
+  <link rel="stylesheet" href="vendor/lenis.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Single Focused Action Bar -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <img src="../../../../assets/vexa_header_28.png" alt="VEXA" class="brand-logo" onerror="this.style.display='none'">
+          <div>
+            <div class="brand-name">VEXA <span class="brand-version">v4.0.0</span></div>
+            <div class="brand-subtitle">DIGITAL FORENSICS &amp; DRM RESEARCH SUITE</div>
+          </div>
+        </div>
+
+        <div class="dropzone" id="target-dropzone">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <input type="text" id="target-input" placeholder="Drop .exe / .dll / .sys / directory here or enter path" autocomplete="off">
+          <input type="text" id="pid-input" class="pid-field" placeholder="PID" title="Optional running Process ID">
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-browse" class="btn btn-secondary">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            BROWSE
+          </button>
+          <button type="button" id="btn-pick-proc" class="btn btn-secondary">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/></svg>
+            PICK PROC
+          </button>
+          <button type="button" id="btn-run-audit" class="btn btn-primary">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            RUN AUDIT
+          </button>
+
+          <div class="dropdown" id="export-dropdown">
+            <button type="button" id="btn-export-menu" class="btn btn-secondary" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              EXPORT
+            </button>
+            <div class="dropdown-menu" id="export-menu">
+              <button type="button" class="dropdown-item" data-export="html">HTML Forensic Report</button>
+              <button type="button" class="dropdown-item" data-export="json">JSON Telemetry</button>
+              <button type="button" class="dropdown-item" data-export="csv">CSV Triage Summary</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5-Stage Live Progress Stepper -->
+      <div class="stepper-bar">
+        <div class="stepper-track" id="stepper-track">
+          <div class="step" data-step="1"><span class="step-dot">1</span>Static &amp; Entropy</div>
+          <div class="step" data-step="2"><span class="step-dot">2</span>Headers, IAT &amp; MITRE</div>
+          <div class="step" data-step="3"><span class="step-dot">3</span>PE-sieve Memory</div>
+          <div class="step" data-step="4"><span class="step-dot">4</span>OS Token &amp; Reg</div>
+          <div class="step" data-step="5"><span class="step-dot">5</span>DRM vs Threat</div>
+        </div>
+        <div class="progress-status">
+          <span id="status-message" class="status-msg">Ready for binary, process PID, or batch directory input</span>
+          <span id="status-pct" class="mono status-pct">0%</span>
+        </div>
+        <div class="progress-rail"><div class="progress-fill" id="progress-fill"></div></div>
+      </div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="tabs" id="tab-bar" role="tablist">
+      <button type="button" class="tab is-active" data-tab="overview">[00] EXECUTIVE OVERVIEW</button>
+      <button type="button" class="tab" data-tab="sections">[01] SECTIONS &amp; ENTROPY</button>
+      <button type="button" class="tab" data-tab="headers">[02] HEADERS, IAT &amp; MITRE</button>
+      <button type="button" class="tab" data-tab="pesieve">[03] PE-SIEVE</button>
+      <button type="button" class="tab" data-tab="sys">[04] TOKEN &amp; REG</button>
+      <button type="button" class="tab" data-tab="matrix">[05] DRM VS THREAT MATRIX</button>
+      <button type="button" class="tab" data-tab="folder">[06] DIRECTORY TRIAGE</button>
+    </nav>
+
+    <!-- Main Content Viewport -->
+    <main class="workspace">
+      <!-- [00] EXECUTIVE OVERVIEW -->
+      <section class="panel is-active" id="panel-overview">
+        <div class="overview-grid">
+          <!-- Verdict & Score Gauge Card -->
+          <div class="card verdict-card" id="verdict-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">Executive Assessment</div>
+                <h2 id="verdict-title" class="verdict-title">Standby</h2>
+              </div>
+              <div class="gauge-wrap">
+                <svg class="gauge-svg" viewBox="0 0 120 120">
+                  <circle class="gauge-bg" cx="60" cy="60" r="50"></circle>
+                  <circle class="gauge-arc" id="gauge-arc" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16"></circle>
+                </svg>
+                <div class="gauge-text">
+                  <span id="verdict-score" class="mono gauge-num">0</span>
+                  <span class="gauge-sub">/ 100</span>
+                </div>
+              </div>
+            </div>
+            <p id="verdict-desc" class="verdict-desc">
+              Drop a Windows executable, DLL, sys driver, or directory onto the dropzone above to begin automated 5-layer digital forensic triage.
+            </p>
+            <div class="eyebrow">Recommended Next Actions</div>
+            <ul id="verdict-actions" class="action-list">
+              <li>Verify evidence acquisition source and inspect SHA-256 baseline before execution.</li>
+            </ul>
+          </div>
+
+          <!-- Interactive Isometric 5-Layer Technical SVG Illustration (wheresryan22/anatomy) -->
+          <div class="card anatomy-card">
+            <div class="card-head-compact">
+              <div>
+                <div class="eyebrow">Interactive Pipeline Architecture</div>
+                <h2 class="card-title">5-Layer Forensic Inspection Stack</h2>
+              </div>
+              <span class="pill" id="anatomy-active-pill">Click or hover a layer</span>
+            </div>
+            <div class="anatomy-split">
+              <svg id="isometric-pipeline-svg" class="isometric-svg" viewBox="0 0 420 310" aria-label="5-Layer Forensic Pipeline Isometric Stack">
+                <defs>
+                  <marker id="flow-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                    <path d="M 0 1 L 8 5 L 0 9 z" fill="#71717A"/>
+                  </marker>
+                </defs>
+                <!-- Layer 5 (Top) -->
+                <g class="iso-layer" data-layer="5" tabindex="0">
+                  <polygon class="iso-top" points="210,18 335,58 210,98 85,58"></polygon>
+                  <polygon class="iso-left" points="85,58 210,98 210,114 85,74"></polygon>
+                  <polygon class="iso-right" points="335,58 210,98 210,114 335,74"></polygon>
+                  <text class="iso-label" x="210" y="62" text-anchor="middle">L5 // DRM vs Threat Matrix</text>
+                </g>
+                <!-- Layer 4 -->
+                <g class="iso-layer" data-layer="4" tabindex="0">
+                  <polygon class="iso-top" points="210,72 335,112 210,152 85,112"></polygon>
+                  <polygon class="iso-left" points="85,112 210,152 210,168 85,128"></polygon>
+                  <polygon class="iso-right" points="335,112 210,152 210,168 335,128"></polygon>
+                  <text class="iso-label" x="210" y="116" text-anchor="middle">L4 // OS Token &amp; Registry</text>
+                </g>
+                <!-- Layer 3 -->
+                <g class="iso-layer" data-layer="3" tabindex="0">
+                  <polygon class="iso-top" points="210,126 335,166 210,206 85,166"></polygon>
+                  <polygon class="iso-left" points="85,166 210,206 210,222 85,182"></polygon>
+                  <polygon class="iso-right" points="335,166 210,206 210,222 335,182"></polygon>
+                  <text class="iso-label" x="210" y="170" text-anchor="middle">L3 // PE-sieve In-Memory</text>
+                </g>
+                <!-- Layer 2 -->
+                <g class="iso-layer" data-layer="2" tabindex="0">
+                  <polygon class="iso-top" points="210,180 335,220 210,260 85,220"></polygon>
+                  <polygon class="iso-left" points="85,220 210,260 210,276 85,236"></polygon>
+                  <polygon class="iso-right" points="335,220 210,260 210,276 335,236"></polygon>
+                  <text class="iso-label" x="210" y="224" text-anchor="middle">L2 // Headers, IAT &amp; MITRE</text>
+                </g>
+                <!-- Layer 1 (Base) -->
+                <g class="iso-layer" data-layer="1" tabindex="0">
+                  <polygon class="iso-top" points="210,234 335,274 210,304 85,274"></polygon>
+                  <text class="iso-label" x="210" y="274" text-anchor="middle">L1 // Static &amp; MMap Entropy</text>
+                </g>
+                <line x1="48" y1="274" x2="48" y2="58" stroke="#52525B" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#flow-arrow)"/>
+              </svg>
+              <div class="anatomy-detail" id="anatomy-detail">
+                <div class="anatomy-status-badge" id="anatomy-status">IDLE</div>
+                <h3 id="anatomy-layer-name">Layer 1: Static &amp; Stratified Entropy</h3>
+                <p id="anatomy-layer-desc">Zero-copy memory-mapped section parsing, 4MB chunked cryptographic hashes, Detect-It-Easy signatures, and 256KB stratified Shannon entropy profiling.</p>
+                <div class="anatomy-meta mono" id="anatomy-layer-meta">Select any layer in the isometric diagram to inspect evidence.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chain-of-Custody Metadata Strip -->
+        <div class="card custody-card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Forensic Integrity</div>
+              <h2 class="card-title">Chain-of-Custody Metadata</h2>
+            </div>
+            <button type="button" id="btn-copy-sha256" class="btn btn-secondary btn-sm" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy SHA-256
+            </button>
+          </div>
+          <div class="custody-grid">
+            <label class="field">
+              <span>Case ID</span>
+              <input type="text" id="custody-case" class="mono">
+            </label>
+            <label class="field">
+              <span>Examiner / Analyst</span>
+              <input type="text" id="custody-examiner">
+            </label>
+            <label class="field">
+              <span>Acquisition UTC</span>
+              <input type="text" id="custody-utc" class="mono">
+            </label>
+            <div class="kv-box">
+              <span>SHA-256</span>
+              <code id="custody-sha256" class="mono">-</code>
+            </div>
+            <div class="kv-box">
+              <span>MD5</span>
+              <code id="custody-md5" class="mono">-</code>
+            </div>
+            <div class="kv-box">
+              <span>Imphash</span>
+              <code id="custody-imphash" class="mono">-</code>
+            </div>
+          </div>
+        </div>
+
+        <!-- MITRE ATT&CK Table -->
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Behavioral Mapping</div>
+              <h2 class="card-title">MITRE ATT&amp;CK Techniques Detected</h2>
+            </div>
+            <span id="mitre-count-pill" class="pill mono">0 techniques</span>
+          </div>
+          <div class="table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Technique</th>
+                  <th>Tactic</th>
+                  <th>Name</th>
+                  <th>Severity</th>
+                  <th>Layer</th>
+                  <th>Observed Evidence</th>
+                </tr>
+              </thead>
+              <tbody id="overview-mitre-body">
+                <tr><td colspan="6" class="empty-cell">No audit telemetry loaded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- [01] SECTIONS & ENTROPY -->
+      <section class="panel" id="panel-sections">
+        <div class="panel-toolbar">
+          <div id="die-banner" class="banner-text mono">DIE / Overlay telemetry awaiting binary audit</div>
+          <button type="button" class="btn btn-secondary btn-sm layer-btn" data-layer="1">Run Layer 1 Only</button>
+        </div>
+        <div class="split-sections">
+          <div class="card table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Section</th>
+                  <th>VA</th>
+                  <th>Virtual Size</th>
+                  <th>Raw Size</th>
+                  <th>Entropy</th>
+                  <th>Perms</th>
+                  <th>Verdict</th>
+                </tr>
+              </thead>
+              <tbody id="sections-body">
+                <tr><td colspan="7" class="empty-cell">Run Layer 1 or full audit to populate PE sections.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <aside class="card inspector-drawer" data-lenis-prevent>
+            <div class="eyebrow">Section Detail Inspector</div>
+            <pre id="section-inspector" class="mono pre-block">Click any section row to inspect virtual ratio, 64KB MD5 preview, and initial hex bytes.</pre>
+          </aside>
+        </div>
+      </section>
+
+      <!-- [02] HEADERS, IAT & MITRE -->
+      <section class="panel" id="panel-headers">
+        <div class="panel-toolbar">
+          <div id="headers-banner" class="banner-text mono">PE Headers, VUNE Weaknesses &amp; MITRE telemetry</div>
+          <div class="btn-group">
+            <button type="button" id="btn-open-pebear" class="btn btn-secondary btn-sm" disabled>Open PE-bear</button>
+            <button type="button" class="btn btn-secondary btn-sm layer-btn" data-layer="2">Run Layer 2 Only</button>
+          </div>
+        </div>
+        <div class="card">
+          <pre id="headers-json" class="mono json-viewer" data-lenis-prevent>Awaiting Layer 2 header inspection...</pre>
+        </div>
+      </section>
+
+      <!-- [03] PE-SIEVE -->
+      <section class="panel" id="panel-pesieve">
+        <div class="panel-toolbar">
+          <div id="pesieve-banner" class="banner-text mono">Ring-3 PE-sieve live process memory scan</div>
+          <button type="button" class="btn btn-secondary btn-sm layer-btn" data-layer="3">Run Layer 3 Only</button>
+        </div>
+        <div class="card">
+          <pre id="pesieve-json" class="mono json-viewer" data-lenis-prevent>Attach a live PID via PICK PROC and run audit to inspect Ring-3 memory modifications.</pre>
+        </div>
+      </section>
+
+      <!-- [04] TOKEN & REG -->
+      <section class="panel" id="panel-sys">
+        <div class="panel-toolbar">
+          <div id="sys-banner" class="banner-text mono">OS Security Posture, Ring-1 Drivers &amp; Registry Persistence</div>
+          <button type="button" class="btn btn-secondary btn-sm layer-btn" data-layer="4">Run Layer 4 Only</button>
+        </div>
+        <div class="card">
+          <pre id="sys-json" class="mono json-viewer" data-lenis-prevent>Awaiting Layer 4 Windows token, posture, and driver inspection...</pre>
+        </div>
+      </section>
+
+      <!-- [05] DRM VS THREAT MATRIX -->
+      <section class="panel" id="panel-matrix">
+        <div class="matrix-grid">
+          <div class="card">
+            <div class="eyebrow">Commercial Protection Telemetry</div>
+            <h2 class="card-title">DRM &amp; Virtualization Score: <span id="drm-score-val" class="mono">0</span>/100</h2>
+            <ul id="drm-list" class="action-list"><li class="empty-cell">No DRM indicators evaluated yet.</li></ul>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Proof-Gated Risk Evidence</div>
+            <h2 class="card-title">Malware / Threat Score: <span id="threat-score-val" class="mono">0</span>/100</h2>
+            <ul id="threat-list" class="action-list"><li class="empty-cell">No threat proofs evaluated yet.</li></ul>
+          </div>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Matrix Telemetry JSON</div>
+          <pre id="matrix-json" class="mono json-viewer" data-lenis-prevent>Run audit to compute calibrated DRM vs Threat scoring.</pre>
+        </div>
+      </section>
+
+      <!-- [06] DIRECTORY TRIAGE -->
+      <section class="panel" id="panel-folder">
+        <div class="panel-toolbar">
+          <div id="folder-banner" class="banner-text mono">Recursive multi-file triage summary</div>
+          <button type="button" id="btn-batch-triage" class="btn btn-secondary btn-sm">BATCH DIRECTORY TRIAGE</button>
+        </div>
+        <div class="card table-scroll" data-lenis-prevent>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Tier</th>
+                <th>Relative Path</th>
+                <th>Type</th>
+                <th>Signature</th>
+                <th>Entropy</th>
+                <th>Key Findings</th>
+              </tr>
+            </thead>
+            <tbody id="folder-body">
+              <tr><td colspan="7" class="empty-cell">Click BATCH DIRECTORY TRIAGE or drop a folder to scan recursively.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Process Picker Modal -->
+  <div class="modal-backdrop" id="proc-modal" hidden data-lenis-prevent>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="proc-modal-title">
+      <div class="modal-head">
+        <h2 id="proc-modal-title" class="card-title">Attach Active Windows Process</h2>
+        <button type="button" id="btn-close-proc" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div class="modal-filter">
+        <input type="text" id="proc-filter-input" placeholder="Filter by process name, PID, or path">
+        <button type="button" id="btn-refresh-proc" class="btn btn-secondary btn-sm">Refresh</button>
+      </div>
+      <div class="modal-table-wrap table-scroll" data-lenis-prevent>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>PID</th>
+              <th>Name</th>
+              <th>Executable Path</th>
+            </tr>
+          </thead>
+          <tbody id="proc-table-body">
+            <tr><td colspan="3" class="empty-cell">Loading running processes...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="vendor/lenis.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

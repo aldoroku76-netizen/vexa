@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vexa-forensic-suite"
-version = "3.2.0"
+version = "4.0.0"
 description = "Modular Windows PE, DRM virtualization, PE-bear structural dossier, and in-memory forensic suite."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -33,6 +33,7 @@ dependencies = [
     "psutil>=5.9.0",
     "capstone>=5.0.0",
     "pywin32>=306; sys_platform == 'win32'",
+    "pywebview>=5.0",
 ]
 
 [project.optional-dependencies]

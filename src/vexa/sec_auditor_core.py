@@ -457,12 +457,15 @@ class BinarySecurityAuditor:
     def analyze_static_and_entropy(self) -> Dict[str, Any]:
         file_size = os.path.getsize(self.target_pe_path)
         sha256_hasher = hashlib.sha256()
+        md5_hasher = hashlib.md5()
 
-        # Stream SHA-256 in 4MB chunks to bound RAM and keep UI responsive on 500MB+ files.
+        # Stream SHA-256 and MD5 in 4MB chunks to bound RAM and keep UI responsive on 500MB+ files.
         with open(self.target_pe_path, "rb") as f:
             while chunk := f.read(4 * 1024 * 1024):
                 sha256_hasher.update(chunk)
+                md5_hasher.update(chunk)
             sha256_hash = sha256_hasher.hexdigest()
+            md5_hash = md5_hasher.hexdigest()
 
             overall_entropy = 0.0
             entropy_profile: Dict[str, Any] = {"window_values": [], "sparkline": "", "max_entropy": 0.0, "high_entropy_windows_75": 0}
@@ -546,6 +549,7 @@ class BinarySecurityAuditor:
             "file_path": self.target_pe_path,
             "file_size_bytes": file_size,
             "sha256": sha256_hash,
+            "md5": md5_hash,
             "overall_entropy": overall_entropy,
             "entropy_profile": entropy_profile,
             "sections_gt_75": sections_gt_75,
@@ -574,6 +578,10 @@ class BinarySecurityAuditor:
 
         tls_callbacks = self._extract_tls_callbacks(self.pe)
         imported_dlls, flagged_iat = self._extract_flagged_iat(self.pe)
+        try:
+            imphash = self.pe.get_imphash() or ""
+        except Exception:
+            imphash = ""
         file_size = os.path.getsize(self.target_pe_path)
         has_sec_dir = self._check_authenticode_present(self.pe, file_size)
         sig_info = verify_authenticode_signature(self.target_pe_path, has_sec_dir_hint=has_sec_dir)
@@ -650,6 +658,7 @@ class BinarySecurityAuditor:
             "tls_callbacks": tls_callbacks,
             "imported_dll_count": len(imported_dlls),
             "imported_dlls": imported_dlls[:100],
+            "imphash": imphash,
             "flagged_iat": flagged_iat,
             "rwx_sections": rwx_secs,
             "non_standard_sections": non_standard_secs,
@@ -1722,13 +1731,23 @@ class BinarySecurityAuditor:
         return False
 
     @staticmethod
-    def stream_sha256(file_path: str) -> str:
-        """Compute file SHA-256 in 4MB chunks without loading the file into RAM."""
-        hasher = hashlib.sha256()
+    def _stream_digest(file_path: str, algo: str) -> str:
+        """Compute a cryptographic digest in 4MB chunks without loading the file into RAM."""
+        hasher = hashlib.new(algo)
         with open(file_path, "rb") as f:
             while chunk := f.read(4 * 1024 * 1024):
                 hasher.update(chunk)
         return hasher.hexdigest()
+
+    @classmethod
+    def stream_sha256(cls, file_path: str) -> str:
+        """Compute file SHA-256 in 4MB chunks without loading the file into RAM."""
+        return cls._stream_digest(file_path, "sha256")
+
+    @classmethod
+    def stream_md5(cls, file_path: str) -> str:
+        """Compute file MD5 in 4MB chunks without loading the file into RAM."""
+        return cls._stream_digest(file_path, "md5")
 
     @staticmethod
     def _has_double_extension(filename: str) -> bool:

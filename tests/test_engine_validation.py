@@ -6,6 +6,8 @@ import pytest
 
 from vexa import __version__, get_resource_path
 from vexa.cli import main as cli_main
+from vexa.core.mitre_mapper import map_to_mitre_attack
+from vexa.core.report_exporter import generate_corporate_html_report
 from vexa.report_generator import generate_html_report
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
@@ -163,10 +165,17 @@ def test_verified_malicious_pe_proof_and_caching(tmp_path) -> None:
     a1 = BinarySecurityAuditor.get_cached(mal_path)
     a2 = BinarySecurityAuditor.get_cached(mal_path)
     assert a1 is a2
+    stat = a1.analyze_static_and_entropy()
+    assert len(stat.get("sha256", "")) == 64
+    assert len(stat.get("md5", "")) == 32
     hdrs = a1.inspect_pe_headers()
+    assert "imphash" in hdrs
     dossier = hdrs.get("pe_bear_dossier") or {}
     assert dossier.get("general", {}).get("layout_mode") == "DISK_RAW_PE"
     assert dossier.get("imports", {}).get("dll_count", 0) >= 1
+
+    mitre_rows = map_to_mitre_attack(stat, hdrs, None, None)
+    assert any(r["technique_id"] == "T1055" for r in mitre_rows)
 
 
 def test_html_report_escapes_script_tags() -> None:
@@ -211,16 +220,61 @@ def test_cli_produces_five_layer_json(tmp_path) -> None:
         data = json.load(fh)
     for key in ("static", "headers", "drm_vs_malware", "pesieve", "system_audit"):
         assert key in data and bool(data[key]), f"Missing or empty key: {key}"
+    assert "mitre_attack" in data and isinstance(data["mitre_attack"], list)
 
 
-def test_cli_version_and_no_em_dash() -> None:
-    assert __version__ == "3.2.0"
+def test_corporate_html_report_custody_mitre_and_xss() -> None:
+    sample_report = {
+        "static": {
+            "file": "sample_payload.exe",
+            "size_bytes": 4096,
+            "sha256": "a" * 64,
+            "md5": "b" * 32,
+            "verdict": "HIGH RISK",
+            "die_scan": {"summary": "Microsoft Visual C++"},
+        },
+        "headers": {
+            "imphash": "c" * 32,
+            "triage": {"risk_tier": "HIGH", "score": 82, "vulnerabilities": [], "evidence_proofs": []},
+        },
+        "mitre_attack": [
+            {
+                "technique_id": "T1055",
+                "tactic": "Defense Evasion / Privilege Escalation",
+                "name": "Process Injection",
+                "severity": "HIGH",
+                "evidence": "WriteProcessMemory <script>alert(1)</script>",
+                "source_layer": "Layer 2 IAT",
+            }
+        ],
+    }
+    html_out = generate_corporate_html_report(
+        sample_report,
+        custody={"case_id": "CASE-400", "examiner": "DFIR Analyst <script>alert(2)</script>"},
+    )
+    assert "CASE-400" in html_out
+    assert "T1055" in html_out
+    assert "<script>alert(1)</script>" not in html_out
+    assert "<script>alert(2)</script>" not in html_out
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+
+
+def test_cli_version_ui_assets_and_no_em_dash() -> None:
+    assert __version__ == "4.0.0"
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])
     assert exc.value.code == 0
 
     pkg_dir = os.path.join(os.path.dirname(__file__), "..", "src", "vexa")
-    for fname in os.listdir(pkg_dir):
-        if fname.endswith(".py"):
-            with open(os.path.join(pkg_dir, fname), encoding="utf-8") as fh:
-                assert "\u2014" not in fh.read(), f"Unexpected U+2014 em-dash in {fname}"
+    web_dir = os.path.join(pkg_dir, "ui", "web")
+    assert os.path.isfile(os.path.join(web_dir, "vendor", "lenis.min.js"))
+    assert os.path.isfile(os.path.join(web_dir, "vendor", "lenis.css"))
+
+    for root, _, files in os.walk(pkg_dir):
+        if os.path.basename(root) == "vendor":
+            continue
+        for fname in files:
+            if fname.endswith((".py", ".html", ".css", ".js")):
+                fpath = os.path.join(root, fname)
+                with open(fpath, encoding="utf-8") as fh:
+                    assert "\u2014" not in fh.read(), f"Unexpected U+2014 em-dash in {fpath}"

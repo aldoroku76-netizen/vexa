@@ -62,16 +62,42 @@ jobs:
       - name: Build single-EXE executable
         run: pyinstaller --clean --noconfirm vexa_onefile.spec
 
-      - name: Generate SHA-256 checksums
+      - name: Assemble portable ZIP and SHA-256 checksums
         shell: powershell
         run: |
-          $h = (Get-FileHash dist\VEXA_Forensic_Suite.exe -Algorithm SHA256).Hash
-          "$h  VEXA_Forensic_Suite.exe" | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          $tagName = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v4.0.0" }
+          $zipName = "VEXA_${tagName}_Win64_Portable.zip"
+          $stage = "dist\portable_stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Path "$stage\bin" | Out-Null
+          Copy-Item "dist\VEXA_Forensic_Suite.exe" "$stage\VEXA_Forensic_Suite.exe"
+          if (Test-Path bin) {
+            Copy-Item "bin\*" "$stage\bin\" -Recurse -Exclude *.zip -ErrorAction SilentlyContinue
+          }
+          $guide = @(
+            "VEXA Forensic Suite ($tagName) - Quick Start Guide"
+            "===================================================="
+            "1. Extract all files into a local folder (keep bin/ beside the EXE if populated)."
+            "2. Double-click VEXA_Forensic_Suite.exe to launch the WebView2 DFIR workstation."
+            "3. Headless CLI: VEXA_Forensic_Suite.exe --cli --pe C:\Windows\System32\notepad.exe --out report.json"
+            "4. Verify integrity: Get-FileHash VEXA_Forensic_Suite.exe -Algorithm SHA256"
+          ) -join "`r`n"
+          $guide | Out-File -Encoding ascii "$stage\QUICKSTART_GUIDE.txt"
+          $exeHash = (Get-FileHash "$stage\VEXA_Forensic_Suite.exe" -Algorithm SHA256).Hash
+          "$exeHash  VEXA_Forensic_Suite.exe" | Out-File -Encoding ascii "$stage\SHA256SUMS.txt"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$zipName" -Force
+          Remove-Item -Recurse -Force $stage
+          $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash
+          @(
+            "$exeHash  VEXA_Forensic_Suite.exe"
+            "$zipHash  $zipName"
+          ) | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/VEXA_*_Win64_Portable.zip
             dist/VEXA_Forensic_Suite.exe
             dist/SHA256SUMS.txt
           generate_release_notes: true
