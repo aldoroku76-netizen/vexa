@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 aldoroku76-netizen
+Copyright (c) 2026 Timotius
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+HUB SCOPE & NON-OWNERSHIP NOTICE
+================================================================================
+
+VEXA Forensic Hub (the "Software") is strictly an orchestration hub, desktop
+user interface, correlation layer, and Python wrapper authored by Timotius.
+
+VEXA claims ZERO ownership, authorship, copyright, or credit for any external
+third-party reverse-engineering, signature, disassembly, or memory-scanning
+tools orchestrated alongside it (including Detect-It-Easy / diec, PE-bear /
+SIG.txt / bearparser, Capstone Disassembly Engine, and PE-sieve / pe-sieve64).
+
+All third-party tools placed inside the external `bin/` directory remain the
+intellectual property of their respective authors and are governed solely by
+their own upstream licenses. See `THIRD_PARTY_NOTICES.md` for full attribution,
+upstream repository URLs, and license terms.

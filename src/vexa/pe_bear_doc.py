@@ -15,7 +15,7 @@ except ImportError:
     HAS_CAPSTONE = False
 
 from vexa.pe_deep_auditor import STANDARD_WINDOWS_KNOWN_DLLS
-from vexa.resource_resolver import get_resource_path
+from vexa.utils.paths import get_external_bin_path
 
 PEBEAR_SIG_CANDIDATES = (
     os.path.join("bin", "PE - Bear", "SIG.txt"),
@@ -104,7 +104,7 @@ def _decode_flags(value: int, table: Sequence[Tuple[int, str]]) -> List[str]:
 
 def _resolve_sig_path() -> Optional[str]:
     for rel in PEBEAR_SIG_CANDIDATES:
-        candidate = get_resource_path(rel)
+        candidate = get_external_bin_path(rel)
         if os.path.isfile(candidate):
             return candidate
     return None

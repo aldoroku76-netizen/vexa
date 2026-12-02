@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vexa-forensic-suite"
-version = "4.0.0"
-description = "Modular Windows PE, DRM virtualization, PE-bear structural dossier, and in-memory forensic suite."
+version = "4.1.0"
+description = "Enterprise Windows PE, DRM virtualization, and in-memory forensic hub."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
-    { name = "aldoroku76-netizen" },
+    { name = "Timotius" },
 ]
 keywords = ["windows", "pe", "forensics", "malware-analysis", "drm", "pe-sieve", "pe-bear"]
 classifiers = [

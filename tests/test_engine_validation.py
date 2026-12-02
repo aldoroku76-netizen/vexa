@@ -1,11 +1,14 @@
 import os
 import struct
+import sys
+import threading
 import time
 
 import pytest
 
-from vexa import __version__, get_resource_path
+from vexa import __author__, __version__, get_external_bin_path, get_resource_path
 from vexa.cli import main as cli_main
+from vexa.core.folder_scanner import has_mz_magic, scan_directory_parallel
 from vexa.core.mitre_mapper import map_to_mitre_attack
 from vexa.core.report_exporter import generate_corporate_html_report
 from vexa.report_generator import generate_html_report
@@ -259,16 +262,71 @@ def test_corporate_html_report_custody_mitre_and_xss() -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
 
 
+def test_external_bin_path_resolution_priority(tmp_path, monkeypatch) -> None:
+    fake_exe_dir = tmp_path / "portable_dir"
+    fake_exe_dir.mkdir()
+    fake_exe = fake_exe_dir / "VEXA_Forensic_Suite.exe"
+    fake_exe.write_bytes(b"MZ")
+    rel_tool = os.path.join("bin", "pe-sieve", "pe-sieve64.exe")
+    exe_sibling_tool = fake_exe_dir / rel_tool
+    exe_sibling_tool.parent.mkdir(parents=True)
+    exe_sibling_tool.write_bytes(b"MZ")
+
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    resolved = get_external_bin_path(rel_tool)
+    assert os.path.normcase(resolved) == os.path.normcase(str(exe_sibling_tool))
+
+    # Falls back cleanly to repo root when exe sibling doesn't exist
+    missing_rel = os.path.join("bin", "pe-sieve64.exe")
+    repo_fallback = get_external_bin_path(missing_rel)
+    assert repo_fallback.endswith(missing_rel)
+
+
+def test_parallel_folder_scanner_mz_prefilter_and_cancel(tmp_path) -> None:
+    valid_pe = tmp_path / "clean_sample.exe"
+    _build_synthetic_pe64(
+        str(valid_pe),
+        dll_chars=0x8160,
+        apis_by_dll=[("KERNEL32.dll", ["GetCurrentProcess"])],
+    )
+    fake_exe = tmp_path / "not_really_pe.exe"
+    fake_exe.write_bytes(b"NOT_AN_MZ_HEADER_AT_ALL")
+
+    assert has_mz_magic(str(valid_pe)) is True
+    assert has_mz_magic(str(fake_exe)) is False
+
+    rep = scan_directory_parallel(str(tmp_path), deep_die=False, max_workers=2)
+    st = rep["stats"]
+    assert rep["cancelled"] is False
+    assert st["pe_files_scanned"] == 1
+    assert st["non_mz_skipped"] >= 1
+    assert st["die_inspected_count"] == 0
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    cancelled_rep = scan_directory_parallel(str(tmp_path), cancel_event=cancel_ev, max_workers=2)
+    assert cancelled_rep["cancelled"] is True
+    assert "CANCELLED" in cancelled_rep["overall_verdict"]
+
+
 def test_cli_version_ui_assets_and_no_em_dash() -> None:
-    assert __version__ == "4.0.0"
+    assert __version__ == "4.1.0"
+    assert __author__ == "Timotius"
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])
     assert exc.value.code == 0
 
-    pkg_dir = os.path.join(os.path.dirname(__file__), "..", "src", "vexa")
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    pkg_dir = os.path.join(repo_root, "src", "vexa")
     web_dir = os.path.join(pkg_dir, "ui", "web")
     assert os.path.isfile(os.path.join(web_dir, "vendor", "lenis.min.js"))
     assert os.path.isfile(os.path.join(web_dir, "vendor", "lenis.css"))
+
+    for doc_name in ("README.md", "USAGE.md", "THIRD_PARTY_NOTICES.md", "LICENSE"):
+        doc_path = os.path.join(repo_root, doc_name)
+        assert os.path.isfile(doc_path), f"Missing doc: {doc_name}"
+        with open(doc_path, encoding="utf-8") as fh:
+            assert "\u2014" not in fh.read(), f"Unexpected U+2014 em-dash in {doc_name}"
 
     for root, _, files in os.walk(pkg_dir):
         if os.path.basename(root) == "vendor":

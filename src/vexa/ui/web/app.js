@@ -24,7 +24,13 @@
     },
   };
 
-  let appState = { report: null, folderReport: null, processes: [], selectedLayer: 1 };
+  let appState = {
+    report: null,
+    folderReport: null,
+    processes: [],
+    selectedLayer: 1,
+    tutorialStep: 1,
+  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -128,7 +134,7 @@
 
     $("btn-copy-sha256").disabled = !s.sha256;
     $("btn-export-menu").disabled = false;
-    $("btn-open-pebear").disabled = !(s.file_path);
+    $("btn-open-pebear").disabled = !s.file_path;
 
     const score = Number(drm.malware_risk_score || 0);
     const drmScore = Number(drm.drm_confidence_score || 0);
@@ -162,7 +168,6 @@
     $("verdict-actions").innerHTML = actions.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
     renderGauge(score, tone);
 
-    // MITRE table
     $("mitre-count-pill").textContent = `${mitre.length} technique${mitre.length === 1 ? "" : "s"}`;
     const mBody = $("overview-mitre-body");
     mBody.innerHTML = mitre.length
@@ -180,7 +185,6 @@
           .join("")
       : '<tr><td colspan="6" class="empty-cell">No MITRE ATT&amp;CK indicators triggered.</td></tr>';
 
-    // Sections tab
     $("die-banner").textContent = `Entropy: ${s.overall_entropy || 0}/8.0 | >=7.5b/B: ${s.high_entropy_gt75_mb || 0} MB | DIE: ${(s.die_protections || []).join(", ") || "None"}`;
     const secBody = $("sections-body");
     const secs = s.sections || [];
@@ -207,7 +211,6 @@
       });
     });
 
-    // Headers / PE-sieve / Sys / Matrix JSON
     $("headers-banner").textContent = `Sig: ${h.signature_status || "-"} | Imphash: ${h.imphash || "-"} | VUNEs: ${(h.vune_counts || {}).total || 0}`;
     $("headers-json").textContent = JSON.stringify(h, null, 2);
     $("pesieve-banner").textContent = `PE-sieve Status: ${(rep.pesieve || {}).status || "skipped"}`;
@@ -232,7 +235,8 @@
     appState.folderReport = f;
     $("btn-export-menu").disabled = false;
     const stats = f.stats || {};
-    $("folder-banner").textContent = `${f.overall_verdict || "COMPLETED"} | PE: ${stats.pe_files_scanned || 0} | Scripts: ${stats.script_files_scanned || 0} | VUNEs: ${stats.total_vunes_found || 0}`;
+    const elapsed = f.elapsed_seconds != null ? ` | ${f.elapsed_seconds}s` : "";
+    $("folder-banner").textContent = `${f.overall_verdict || "COMPLETED"} | PE: ${stats.pe_files_scanned || 0} | Skipped non-MZ: ${stats.non_mz_skipped || 0} | VUNEs: ${stats.total_vunes_found || 0}${elapsed}`;
     const files = f.files || [];
     $("folder-body").innerHTML = files.length
       ? files
@@ -240,7 +244,7 @@
             (item) => `<tr data-file-path="${escapeHtml(item.file_path || "")}">
               <td class="mono">${escapeHtml(item.risk_score)}</td>
               <td><span class="badge badge-${escapeHtml(String(item.risk_tier || "low").toLowerCase())}">${escapeHtml(item.risk_tier)}</span></td>
-              <td class="mono">${escapeHtml(item.relative_path || item.file_name)}</td>
+              <td class="mono">${escapeHtml(item.rel_path || item.relative_path || item.file_name)}</td>
               <td>${escapeHtml(item.kind)}</td>
               <td>${escapeHtml(item.signature_status || "-")}</td>
               <td class="mono">${escapeHtml(item.overall_entropy || "-")}</td>
@@ -251,6 +255,13 @@
       : '<tr><td colspan="7" class="empty-cell">No executable, script, or config files found in directory.</td></tr>';
 
     $("folder-body").querySelectorAll("tr[data-file-path]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const p = tr.dataset.filePath;
+        if (p) {
+          $("target-input").value = p;
+          showToast("Target selected; double-click row or press RUN AUDIT for full DIE + header analysis");
+        }
+      });
       tr.addEventListener("dblclick", () => {
         const p = tr.dataset.filePath;
         if (p) {
@@ -315,11 +326,46 @@
     });
   }
 
+  // Fast Tutorial Modal (3-step progressive disclosure)
+  function setTutorialStep(stepNum) {
+    const clamped = Math.max(1, Math.min(3, Number(stepNum || 1)));
+    appState.tutorialStep = clamped;
+    document.querySelectorAll(".tut-step").forEach((el) => {
+      el.classList.toggle("is-active", Number(el.dataset.tutStep) === clamped);
+    });
+    document.querySelectorAll(".tutorial-step-pane").forEach((el) => {
+      el.classList.toggle("is-active", Number(el.dataset.tutPane) === clamped);
+    });
+    $("btn-tut-prev").disabled = clamped <= 1;
+    $("btn-tut-next").hidden = clamped >= 3;
+    $("btn-tut-done").hidden = clamped < 3;
+  }
+
+  function openTutorial(stepNum) {
+    setTutorialStep(stepNum || 1);
+    $("tutorial-modal").hidden = false;
+  }
+
+  function closeTutorial() {
+    $("tutorial-modal").hidden = true;
+  }
+
+  async function persistTutorialPref() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    await window.pywebview.api.save_preferences({
+      hide_fast_tutorial: Boolean($("chk-hide-tutorial").checked),
+    });
+  }
+
   // Callbacks pushed by Python bridge
   window.vexaOnProgress = (ev) => {
     $("status-message").textContent = ev.message || "";
     $("status-pct").textContent = `${Math.round(ev.percent || 0)}%`;
     $("progress-fill").style.width = `${ev.percent || 0}%`;
+    const cancelBtn = $("btn-cancel-scan");
+    cancelBtn.hidden = !ev.active;
+    if (ev.active) cancelBtn.disabled = false;
+
     document.querySelectorAll("#stepper-track .step").forEach((el) => {
       const idx = Number(el.dataset.step);
       el.classList.toggle("is-done", ev.stage > idx || (!ev.active && ev.percent >= 100));
@@ -329,13 +375,16 @@
   window.vexaOnAuditComplete = renderAudit;
   window.vexaOnFolderComplete = renderFolder;
   window.vexaOnError = (err) => showToast(err.message || "Forensic error occurred");
-  window.vexaOnIdle = () => {};
+  window.vexaOnIdle = () => {
+    $("btn-cancel-scan").hidden = true;
+  };
   window.vexaOnFileDropped = (info) => {
     if (info && info.path) {
       $("target-input").value = info.path;
       showToast(`Loaded target: ${info.path}`);
       if (info.is_dir) {
-        window.pywebview.api.run_folder_triage(info.path);
+        const deepDie = Boolean($("chk-deep-die").checked);
+        window.pywebview.api.run_folder_triage(info.path, deepDie);
       } else {
         runFullAudit();
       }
@@ -365,13 +414,20 @@
       const res = await window.pywebview.api.browse_folder();
       if (res && res.path) {
         $("target-input").value = res.path;
-        window.pywebview.api.run_folder_triage(res.path);
+        const deepDie = Boolean($("chk-deep-die").checked);
+        window.pywebview.api.run_folder_triage(res.path, deepDie);
       }
     });
 
     $("btn-run-audit").addEventListener("click", runFullAudit);
     $("target-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter") runFullAudit();
+    });
+
+    $("btn-cancel-scan").addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      $("btn-cancel-scan").disabled = true;
+      await window.pywebview.api.cancel_scan();
     });
 
     document.querySelectorAll(".layer-btn").forEach((btn) => {
@@ -390,6 +446,44 @@
     });
     $("btn-refresh-proc").addEventListener("click", loadProcesses);
     $("proc-filter-input").addEventListener("input", (e) => renderProcesses(e.target.value));
+
+    $("btn-guide").addEventListener("click", () => openTutorial(1));
+    $("btn-close-tutorial").addEventListener("click", closeTutorial);
+    $("btn-tut-done").addEventListener("click", async () => {
+      await persistTutorialPref();
+      closeTutorial();
+    });
+    $("btn-tut-prev").addEventListener("click", () => setTutorialStep(appState.tutorialStep - 1));
+    $("btn-tut-next").addEventListener("click", () => setTutorialStep(appState.tutorialStep + 1));
+    $("chk-hide-tutorial").addEventListener("change", persistTutorialPref);
+    document.querySelectorAll(".tut-step").forEach((btn) => {
+      btn.addEventListener("click", () => setTutorialStep(Number(btn.dataset.tutStep)));
+    });
+
+    $("btn-credits").addEventListener("click", () => {
+      $("credits-modal").hidden = false;
+    });
+    $("btn-close-credits").addEventListener("click", () => {
+      $("credits-modal").hidden = true;
+    });
+    document.querySelectorAll(".ext-link").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (window.pywebview && window.pywebview.api && btn.dataset.url) {
+          await window.pywebview.api.open_external_url(btn.dataset.url);
+        }
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        openTutorial(1);
+      } else if (e.key === "Escape") {
+        $("proc-modal").hidden = true;
+        $("tutorial-modal").hidden = true;
+        $("credits-modal").hidden = true;
+      }
+    });
 
     $("btn-copy-sha256").addEventListener("click", async () => {
       const sha = $("custody-sha256").textContent.trim();
@@ -440,6 +534,11 @@
         $("custody-case").value = st.custody.case_id || "";
         $("custody-examiner").value = st.custody.examiner || "";
         $("custody-utc").value = st.custody.acquisition_utc || "";
+      }
+      const prefs = (st && st.prefs) || {};
+      $("chk-hide-tutorial").checked = Boolean(prefs.hide_fast_tutorial);
+      if (!prefs.hide_fast_tutorial) {
+        openTutorial(1);
       }
     }
   });

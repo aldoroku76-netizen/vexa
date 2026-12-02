@@ -28,7 +28,7 @@ except ImportError:
 
 from vexa.pe_bear_doc import extract_pe_bear_dossier, summarize_pesieve_dump_dir
 from vexa.pe_deep_auditor import analyze_pe_vunes_and_proofs, is_benign_pki_or_schema_http
-from vexa.resource_resolver import get_resource_path
+from vexa.utils.paths import get_external_bin_path
 from vexa.win_forensics import (
     audit_live_process_memory_and_modules,
     audit_loaded_kernel_drivers,
@@ -54,8 +54,8 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _resolve_engine_path(candidates: Sequence[str]) -> str:
-    """Resolve the first existing bundled engine executable across canonical and extracted layouts."""
-    resolved = [get_resource_path(rel) for rel in candidates]
+    """Resolve the first existing external engine executable (exe sibling -> repo root -> _MEIPASS)."""
+    resolved = [get_external_bin_path(rel) for rel in candidates]
     for path in resolved:
         if os.path.isfile(path):
             return path
@@ -2390,6 +2390,30 @@ class BinarySecurityAuditor:
 
     @classmethod
     def scan_game_folder(
+        cls,
+        folder_path: str,
+        progress_cb: Optional[Callable[[str], None]] = None,
+        max_files: int = 1500,
+        max_die_scans: int = 18,
+        detail_progress_cb: Optional[Callable[[float, str, str], None]] = None,
+        deep_die: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
+        """Recursively triage a directory in parallel with MZ pre-filter, VUNE validation, and optional DIE."""
+        from vexa.core.folder_scanner import scan_directory_parallel
+
+        return scan_directory_parallel(
+            folder_path,
+            progress_cb=progress_cb,
+            max_files=max_files,
+            max_die_scans=max_die_scans,
+            detail_progress_cb=detail_progress_cb,
+            deep_die=deep_die,
+            cancel_event=cancel_event,
+        )
+
+    @classmethod
+    def _scan_game_folder_legacy(
         cls,
         folder_path: str,
         progress_cb: Optional[Callable[[str], None]] = None,

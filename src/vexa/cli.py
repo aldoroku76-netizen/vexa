@@ -1,4 +1,4 @@
-"""Dual CLI and desktop GUI entrypoint for the VEXA Forensic Suite."""
+"""Dual CLI and desktop GUI entrypoint for VEXA Forensic Hub."""
 
 import argparse
 import json
@@ -7,23 +7,21 @@ import sys
 from typing import Any, Dict, Optional, Sequence
 
 from vexa import __version__
-from vexa.core.mitre_mapper import map_to_mitre_attack
-from vexa.report_generator import export_documentation_bundle
-from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vexa",
-        description="VEXA Forensic Suite - Windows PE, DRM virtualization, and runtime memory auditor",
+        description="VEXA Forensic Hub - Windows PE, DRM virtualization, and runtime memory orchestrator",
     )
     parser.add_argument("--version", action="version", version=f"vexa-forensic-suite {__version__}")
-    parser.add_argument("--gui", action="store_true", help="Launch the native WebView2 Enterprise DFIR workstation")
+    parser.add_argument("--gui", action="store_true", help="Launch the native WebView2 Enterprise DFIR Hub")
     parser.add_argument("--legacy-gui", action="store_true", help="Launch the legacy Tkinter forensic workstation")
     parser.add_argument("--cli", action="store_true", help="Force headless CLI mode without launching GUI")
     parser.add_argument("--pe", metavar="PATH", help="Run static, header/VUNE, and posture audit on a PE binary")
     parser.add_argument("--pid", type=int, metavar="PID", help="Optional live PID for Layer 3 PE-sieve and Layer 4 token audit")
     parser.add_argument("--folder", metavar="DIR", help="Recursively audit a folder of executables, DLLs, scripts, and configs")
+    parser.add_argument("--deep-die", action="store_true", help="Enable optional Detect-It-Easy deep scans during folder triage")
     parser.add_argument("--out", metavar="OUT_JSON", help="Write audit JSON output to file")
     parser.add_argument("--json", metavar="OUT_JSON", help="Alias for --out (write audit JSON output to file)")
     parser.add_argument("--report", metavar="OUT_MD", help="Write Markdown + HTML documentation bundle to path")
@@ -52,6 +50,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cli and not args.pe and not args.folder:
         print("[ERROR] Headless --cli mode requires --pe <PATH> or --folder <DIR>.", file=sys.stderr)
         return 2
+
+    from vexa.core.mitre_mapper import map_to_mitre_attack
+    from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
     single_report: Optional[Dict[str, Any]] = None
     folder_report: Optional[Dict[str, Any]] = None
@@ -104,7 +105,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not os.path.isdir(args.folder):
             print(f"[ERROR] Target folder not found: {args.folder}", file=sys.stderr)
             return 2
-        folder_report = BinarySecurityAuditor.scan_game_folder(args.folder)
+        folder_report = BinarySecurityAuditor.scan_game_folder(
+            args.folder,
+            deep_die=bool(args.deep_die),
+        )
 
     payload: Dict[str, Any] = dict(single_report or {})
     if folder_report is not None:
@@ -121,6 +125,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"[OK] JSON report written to {out_json}")
 
     if args.report:
+        from vexa.report_generator import export_documentation_bundle
+
         md_path, html_path = export_documentation_bundle(
             args.report,
             single_report=single_report,

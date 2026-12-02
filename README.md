@@ -1,83 +1,122 @@
-# VEXA Forensic Suite (`v4.0.0`)
+<p align="center">
+  <img src="assets/vexa_logo.svg" alt="VEXA Forensic Hub Logo" width="136" />
+</p>
 
-Enterprise Windows PE, DRM virtualization, and live in-memory digital forensics suite combining **Detect-It-Easy (`diec`)**, **PE-bear (`PE-bear` / `SIG.txt` / Capstone)**, and **PE-sieve (`pe-sieve64`)** with zero-copy `mmap` stratified Shannon entropy, proof-gated VUNE auditing, **MITRE ATT&CK** mapping, **Chain-of-Custody** evidence hashing, and a native **Windows WebView2 (`pywebview`)** workstation UI.
+<h1 align="center">VEXA Forensic Hub (v4.1.0)</h1>
+
+<p align="center">
+  <strong>Enterprise Windows PE, DRM Virtualization, and In-Memory Forensic Orchestration Hub</strong><br/>
+  Authored by <strong>Timotius</strong> | Licensed under <strong>MIT (Hub Only)</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Version-4.1.0-CCFF00?style=flat-square&labelColor=09090B" alt="Version 4.1.0" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2011%20%7C%20WebView2-18181B?style=flat-square" alt="Windows WebView2" />
+  <img src="https://img.shields.io/badge/Hub%20License-MIT%20(Timotius)-27272A?style=flat-square" alt="MIT License" />
+</p>
+
+> **Hub Scope & Non-Ownership Notice:** VEXA is strictly an orchestration hub, desktop UI, proof-gated correlation layer, and Python automation wrapper created by **Timotius**. VEXA claims **zero ownership or credit** over external reverse-engineering tools placed inside `bin/` (`Detect-It-Easy`, `PE-bear`, `Capstone`, `PE-sieve`).
 
 - **Repository**: [https://github.com/aldoroku76-netizen/vexa](https://github.com/aldoroku76-netizen/vexa)
 - **Releases & Checksums**: [https://github.com/aldoroku76-netizen/vexa/releases](https://github.com/aldoroku76-netizen/vexa/releases)
+- **User Guide (EN / ID)**: [USAGE.md](USAGE.md)
+- **Third-Party Licenses & Credits**: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-## Key Capabilities (`v4.0.0`)
+---
 
-- **Enterprise WebView2 DFIR Workstation (`src/vexa/ui/`)**: Offline single-page interface powered by Windows Edge WebView2 (`pywebview`), featuring `[00] EXECUTIVE OVERVIEW`, interactive 5-layer isometric pipeline inspection, guided Chain-of-Custody metadata (`Case ID`, `Examiner`, `Acquisition UTC`, `SHA-256`, `MD5`, `Imphash`), drag-and-drop evidence loading, and standalone corporate HTML/CSV/JSON report exports. Legacy Tkinter remains available via `vexa --legacy-gui`.
-- **5-Repo UI/UX Architecture**: Built with `nextlevelbuilder/ui-ux-pro-max-skill` (DFIR dark tokens `#09090B` / `#121215` / `#18181B` / `#CCFF00` / `#F59E0B` / `#EF4444`), `Motionsites-AI/claude-skill` (stepper & viewport hierarchy), `wheresryan22/anatomy` (interactive 5-layer isometric SVG telemetry), `darkroomengineering/lenis` (vendored smooth scrolling with `prefers-reduced-motion` and `data-lenis-prevent`), and `heydamir/unslop` (9-pass redline audit).
-- **Layer 1 - Static, `mmap` Entropy & DIE**: 4MB chunked SHA-256 & MD5, zero-copy `mmap` section views, C-speed 256KB stratified Shannon entropy, overlay analysis, and `diec.exe` packer/DRM detection.
-- **Layer 2 - PE Headers, VUNE & PE-bear Dossier**: Lazy `pefile` (`fast_load=True`) parsing, `imphash` extraction, WinVerifyTrust Authenticode verification, `.text` IAT `FF 15`/`FF 25` call-site xrefs, VUNE weakness detection, `SIG.txt` signature matching, and Capstone disassembly.
-- **Layer 3 - Ring-3 Memory (`PE-sieve`) & `.tag` Correlation**: Live PID memory audits (`pe-sieve64.exe`) and offline dump directory (`dump_report.json` + `.tag` inline/detour hooks + `VIRTUAL` PE-bear dossier) parsing.
-- **Layer 4 - Windows Posture, Tokens & Ring-1 Drivers**: Process token privilege auditing, `VirtualQueryEx` private `RWX` region enumeration, `driverquery /v` kernel driver verification, Secure Boot / HVCI / VBS posture checks, and Defender exclusions.
-- **Layer 5 - MITRE ATT&CK Auto-Mapper & Corporate Reports**: Automatic behavioral evidence correlation (`T1055`, `T1486`, `T1547.001`, `T1555`, `T1562.001`, `T1622`) with print-ready XSS-escaped HTML and CSV summaries.
+## Third-Party Attribution
+
+All external analysis engines remain the intellectual property of their respective authors and are kept **external** in `bin/` (not packed inside `VEXA_Forensic_Suite.exe`):
+
+| External Tool / Engine | Upstream Author(s) | License | Repository |
+| :--- | :--- | :--- | :--- |
+| **Detect-It-Easy (`diec`)** | horsicq | MIT | [https://github.com/horsicq/Detect-It-Easy](https://github.com/horsicq/Detect-It-Easy) |
+| **PE-bear (`PE-bear`, `SIG.txt`, `bearparser`)** | hasherezade | GPL-2.0 | [https://github.com/hasherezade/pe-bear](https://github.com/hasherezade/pe-bear) |
+| **Capstone Disassembly Engine** | Nguyen Anh Quynh / Contributors | BSD 3-Clause | [https://github.com/capstone-engine/capstone](https://github.com/capstone-engine/capstone) |
+| **PE-sieve (`pe-sieve64`)** | hasherezade | BSD 2-Clause | [https://github.com/hasherezade/pe-sieve](https://github.com/hasherezade/pe-sieve) |
+| **Lenis Smooth Scroll** | Darkroom Engineering | MIT | [https://github.com/darkroomengineering/lenis](https://github.com/darkroomengineering/lenis) |
+
+---
+
+## Key Capabilities (`v4.1.0`)
+
+- **Fast Startup & Clean External `bin/` Layout**: Deferred heavy imports (`pefile`, `psutil`, `capstone`) initialize in the background after the WebView2 window renders (`<1.5s` launch), while external engines resolve first from `<exe_dir>\bin\`.
+- **Parallel Batch Directory Triage (`src/vexa/core/folder_scanner.py`)**: Recursive `os.scandir()` discovery with a 2-byte `b"MZ"` magic pre-filter, `ThreadPoolExecutor` static + `mmap` entropy + IAT correlation, throttled `100ms` UI progress events, working **Cancel Scan**, and on-demand `diec.exe` execution.
+- **Native WebView2 Workstation + In-App Fast Tutorial**: Interactive `[00] EXECUTIVE OVERVIEW`, 5-layer isometric stack (`wheresryan22/anatomy`), 3-step progressive onboarding modal (`GUIDE [F1]`), Credits & Licenses modal, and smooth scroll (`darkroomengineering/lenis`).
+- **5-Layer Forensic Correlation & MITRE ATT&CK**:
+  - **Layer 1**: 4 MB chunked `SHA-256` & `MD5`, zero-copy `mmap` 256 KB stratified Shannon entropy, overlay analysis, and on-demand `diec.exe` packer/DRM detection.
+  - **Layer 2**: Lazy `pefile` parsing, `Imphash`, WinVerifyTrust Authenticode checks, `.text` IAT `FF 15`/`FF 25` call-site xrefs, VUNE weaknesses, `SIG.txt` matching, and Capstone disassembly.
+  - **Layer 3**: Live PID Ring-3 memory scans via external `pe-sieve64.exe` and offline `pid_<PID>` dump/`.tag` parsing.
+  - **Layer 4**: Process token privileges, `VirtualQueryEx` `RWX` inspection, `driverquery /v`, Secure Boot / HVCI / VBS posture, and Defender exclusions.
+  - **Layer 5**: Proof-gated separation of commercial DRM (Denuvo/VMProtect) from verified malware/ransomware indicators, **MITRE ATT&CK** auto-mapping, and XSS-escaped Chain-of-Custody HTML/JSON/CSV reports.
+
+---
 
 ## Project Structure
 
 ```text
 .
-├── .github/workflows/ci.yml       # Windows CI + Release ZIP/EXE publisher
-├── assets/                        # App icons, SVG/PNG logos, toolbar icons
-├── scripts/build_single_exe.bat   # Standalone PyInstaller build script
+├── .github/workflows/ci.yml       # Windows CI + Portable ZIP/EXE Release workflow
+├── assets/                        # VEXA Hub SVG/PNG/ICO brand assets
 ├── src/vexa/
-│   ├── __init__.py
+│   ├── __init__.py                # v4.1.0 Hub metadata + PEP 562 lazy exports
 │   ├── __main__.py                # Frozen & `python -m vexa` entrypoint
 │   ├── core/
+│   │   ├── folder_scanner.py      # Parallel scandir + MZ pre-filter + Cancel support
 │   │   ├── mitre_mapper.py        # Behavioral evidence to MITRE ATT&CK mapper
 │   │   └── report_exporter.py     # Print-ready HTML & CSV Chain-of-Custody export
 │   ├── ui/
-│   │   ├── web_bridge.py          # pywebview Python<->JS DFIR bridge & file dialogs
-│   │   └── web/                   # Offline SPA (index.html, styles.css, app.js, vendor/lenis)
-│   ├── app_gui.py                 # Legacy Tkinter forensic UI (--legacy-gui)
+│   │   ├── web_bridge.py          # Lazy WebView2 Python<->JS bridge, prefs & cancel API
+│   │   └── web/                   # Offline DFIR SPA (Fast Tutorial, Credits, Isometric Stack)
+│   ├── utils/paths.py             # External bin/ (exe -> repo -> _MEIPASS) & asset resolver
+│   ├── app_gui.py                 # Legacy Tkinter fallback (--legacy-gui)
 │   ├── cli.py                     # Dual CLI / WebView2 GUI / legacy-GUI dispatcher
-│   ├── help_content.py            # Built-in operator documentation
 │   ├── pe_bear_doc.py             # PE-bear dossier & Capstone analyzer
 │   ├── pe_deep_auditor.py         # Proof-gated VUNE & IAT xref engine
 │   ├── report_generator.py        # Markdown, HTML & JSON exporters
-│   ├── resource_resolver.py       # PyInstaller _MEIPASS & repo asset resolver
 │   ├── sec_auditor_core.py        # 4-layer forensic engine & cache
 │   ├── win_forensics.py           # WinVerifyTrust, drivers & posture audits
 │   └── win_integration.py         # AppUserModelID, HWND icon & DWM dark titlebar
 ├── tests/test_engine_validation.py
+├── LICENSE                        # MIT License (Copyright 2026 Timotius - Hub Only)
+├── THIRD_PARTY_NOTICES.md         # Full upstream attributions & licenses
+├── USAGE.md                       # Step-by-step analyst & evaluator guide (EN / ID)
 ├── pyproject.toml
 ├── requirements.txt
 └── vexa_onefile.spec
 ```
 
-## Release Packages & Quick Start
+---
 
-### Prebuilt Release Assets
-- **`VEXA_v4.0.0_Win64_Portable.zip`** (Recommended for Analysts & Evaluators): Portable archive containing `VEXA_Forensic_Suite.exe`, `bin/` runtime engines, `QUICKSTART_GUIDE.txt`, and `SHA256SUMS.txt`.
-- **`VEXA_Forensic_Suite.exe`**: Standalone single-file Windows executable.
+## Quick Start
 
-### Install From Source
+For complete step-by-step instructions (including no-Python Portable ZIP execution and DRM vs Malware verdict interpretation), see **[USAGE.md](USAGE.md)**.
+
+### Option A: Portable Release (No Python Required)
+1. Download **`VEXA_v4.1.0_Win64_Portable.zip`** from [Releases](https://github.com/aldoroku76-netizen/vexa/releases).
+2. Extract all files into a local folder, keeping `bin\` beside `VEXA_Forensic_Suite.exe`.
+3. Double-click `VEXA_Forensic_Suite.exe` (or run elevated for full Layer 3/4 `pe-sieve64` inspection).
+
+### Option B: Install & Build From Source
 
 ```powershell
 python -m pip install -e ".[dev]"
 ```
 
-Place portable external engines inside `bin/` (not tracked in Git):
-- `bin/Detect It Easy/diec.exe` (with `db/`)
-- `bin/pe-sieve64.exe`
-- `bin/PE - Bear/PE-bear.exe` (with `SIG.txt`)
-
-### Run WebView2 GUI, Legacy GUI, or Headless CLI
+Launch WebView2 GUI, legacy Tkinter GUI, or headless CLI:
 
 ```powershell
-# Launch native WebView2 DFIR workstation (default)
+# Launch WebView2 Enterprise DFIR Hub (default)
 vexa --gui
 
-# Launch legacy Tkinter workstation
+# Launch legacy Tkinter fallback
 vexa --legacy-gui
 
-# Headless PE audit (includes Layer 1-4 + MITRE ATT&CK mapping)
+# Headless PE audit (Layers 1-4 + MITRE ATT&CK)
 python -m vexa --cli --pe "C:\Windows\System32\notepad.exe" --out audit_notepad.json
 
-# Headless PE audit via console script + Markdown/HTML documentation
-vexa --cli --pe "C:\Windows\System32\notepad.exe" --out audit_entrypoint.json --report report.md
+# Fast parallel batch directory triage (headless CLI)
+python -m vexa --cli --folder "C:\Path\To\TargetFolder" --out folder_triage.json
 ```
 
 ### Quality Gate & Single-EXE Build
@@ -85,12 +124,7 @@ vexa --cli --pe "C:\Windows\System32\notepad.exe" --out audit_entrypoint.json --
 ```powershell
 ruff check src/ tests/
 pytest -v
-pyinstaller --clean --noconfirm vexa_onefile.spec
-```
-
-Verify release checksum against `dist\SHA256SUMS.txt`:
-
-```powershell
+pyinstaller --clean vexa_onefile.spec
 Get-FileHash dist\VEXA_Forensic_Suite.exe -Algorithm SHA256
-Get-FileHash dist\VEXA_v4.0.0_Win64_Portable.zip -Algorithm SHA256
+Get-FileHash dist\VEXA_v4.1.0_Win64_Portable.zip -Algorithm SHA256
 ```

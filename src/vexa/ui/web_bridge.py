@@ -1,17 +1,40 @@
-"""Native Windows WebView2 bridge for VEXA v4.0.0 Enterprise Digital Forensics Suite."""
+"""Native Windows WebView2 bridge for VEXA v4.1.0 Enterprise Digital Forensics Hub."""
 
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+import webbrowser
 
-from vexa.core.mitre_mapper import map_to_mitre_attack
-from vexa.core.report_exporter import export_corporate_html_report, export_csv_summary
-from vexa.resource_resolver import get_resource_path
-from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
+from vexa.utils.paths import get_resource_path
 from vexa.win_integration import apply_hwnd_icon_and_dark_titlebar, init_windows_app_id
+
+_CORE_LOCK = threading.Lock()
+_CORE_CACHE: Optional[Tuple[Any, Any, Any, Any, Any]] = None
+
+
+def _get_core() -> Tuple[Any, Any, Any, Any, Any]:
+    """Lazily import heavy PE, MITRE, and exporter modules so GUI renders in <1.5s."""
+    global _CORE_CACHE
+    if _CORE_CACHE is not None:
+        return _CORE_CACHE
+    with _CORE_LOCK:
+        if _CORE_CACHE is None:
+            from vexa.core.mitre_mapper import map_to_mitre_attack
+            from vexa.core.report_exporter import export_corporate_html_report, export_csv_summary
+            from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
+
+            _CORE_CACHE = (
+                BinarySecurityAuditor,
+                InvalidPEFormatError,
+                map_to_mitre_attack,
+                export_corporate_html_report,
+                export_csv_summary,
+            )
+    return _CORE_CACHE
 
 
 def _default_custody() -> Dict[str, str]:
@@ -22,6 +45,26 @@ def _default_custody() -> Dict[str, str]:
     }
 
 
+def _prefs_file_path() -> str:
+    """Resolve portable vexa_prefs.json when frozen and writable, else %LOCALAPPDATA%\\VEXA\\prefs.json."""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        portable_path = os.path.join(exe_dir, "vexa_prefs.json")
+        if os.path.isfile(portable_path):
+            return portable_path
+        try:
+            probe = os.path.join(exe_dir, ".vexa_write_probe")
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write("1")
+            os.remove(probe)
+            return portable_path
+        except OSError:
+            pass
+
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "VEXA", "prefs.json")
+
+
 class VexaWebApi:
     """Thread-safe JS-to-Python API exposed to the WebView2 UI."""
 
@@ -29,6 +72,7 @@ class VexaWebApi:
         self._window: Any = None
         self._busy_lock = threading.Lock()
         self._is_busy = False
+        self._cancel_event = threading.Event()
         self.current_report: Dict[str, Any] = {}
         self.current_folder_report: Dict[str, Any] = {}
         self.custody: Dict[str, str] = _default_custody()
@@ -57,10 +101,49 @@ class VexaWebApi:
             },
         )
 
+    def get_preferences(self) -> Dict[str, Any]:
+        defaults: Dict[str, Any] = {"hide_fast_tutorial": False}
+        path = _prefs_file_path()
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    defaults.update(raw)
+            except (OSError, json.JSONDecodeError):
+                pass
+        return defaults
+
+    def save_preferences(self, prefs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        merged = self.get_preferences()
+        if isinstance(prefs, dict):
+            if "hide_fast_tutorial" in prefs:
+                merged["hide_fast_tutorial"] = bool(prefs["hide_fast_tutorial"])
+        path = _prefs_file_path()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(merged, fh, indent=2)
+            return {"ok": True, "path": path, "prefs": merged}
+        except OSError as exc:
+            return {"ok": False, "message": str(exc), "prefs": merged}
+
+    def open_external_url(self, url: str) -> Dict[str, Any]:
+        clean = (url or "").strip()
+        if not clean.startswith("https://"):
+            return {"ok": False, "message": "Only https:// URLs are permitted."}
+        try:
+            webbrowser.open(clean, new=2)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
     def get_initial_state(self) -> Dict[str, Any]:
         return {
-            "version": "4.0.0",
+            "version": "4.1.0",
+            "author": "Timotius",
             "custody": self.custody,
+            "prefs": self.get_preferences(),
             "has_report": bool(self.current_report),
             "has_folder_report": bool(self.current_folder_report),
         }
@@ -73,7 +156,7 @@ class VexaWebApi:
         result = self._window.create_file_dialog(
             webview.FileDialog.OPEN,
             allow_multiple=False,
-            file_types=("PE Binaries (*.exe;*.dll;*.sys;*.asi;*.pyd)", "All Files (*.*)"),
+            file_types=("PE Binaries (*.exe;*.dll;*.sys;*.ocx;*.scr;*.asi;*.pyd)", "All Files (*.*)"),
         )
         if result and len(result) > 0:
             path = str(result[0])
@@ -91,7 +174,8 @@ class VexaWebApi:
         return {"path": ""}
 
     def list_processes(self) -> List[Dict[str, Any]]:
-        return BinarySecurityAuditor.list_running_processes()
+        auditor_cls, _, _, _, _ = _get_core()
+        return auditor_cls.list_running_processes()
 
     def copy_to_clipboard(self, text: str) -> Dict[str, Any]:
         if not text:
@@ -119,19 +203,30 @@ class VexaWebApi:
         clean = (pe_path or "").strip()
         if not clean or not os.path.isfile(clean):
             return {"ok": False, "message": "Select a valid PE file first."}
+        auditor_cls, invalid_pe_err, _, _, _ = _get_core()
         try:
-            launched = BinarySecurityAuditor.get_cached(clean).launch_pebear()
+            launched = auditor_cls.get_cached(clean).launch_pebear()
             if launched:
                 return {"ok": True}
-            return {"ok": False, "message": "PE-bear.exe not found inside bin/ directory."}
-        except InvalidPEFormatError as exc:
+            return {"ok": False, "message": "PE-bear.exe not found inside external bin/ directory."}
+        except invalid_pe_err as exc:
             return {"ok": False, "message": str(exc)}
+
+    def cancel_scan(self) -> Dict[str, Any]:
+        with self._busy_lock:
+            busy = self._is_busy
+        if not busy:
+            return {"ok": False, "message": "No active scan to cancel."}
+        self._cancel_event.set()
+        self._emit_progress(0, 0.0, "CANCELLING", "Cancelling active scan...", True)
+        return {"ok": True}
 
     def _begin_worker(self, worker_fn: Any) -> Dict[str, Any]:
         with self._busy_lock:
             if self._is_busy:
                 return {"started": False, "message": "Another forensic task is already running."}
             self._is_busy = True
+            self._cancel_event.clear()
 
         def wrapper() -> None:
             try:
@@ -165,13 +260,14 @@ class VexaWebApi:
         pid = int(clean_pid) if clean_pid else None
 
         if clean_pe and os.path.isdir(clean_pe):
-            return self.run_folder_triage(clean_pe)
+            return self.run_folder_triage(clean_pe, deep_die=False)
         if not clean_pe and pid is None:
             return {"started": False, "message": "Select or drop a PE binary (.exe/.dll/.sys) or attach a live PID."}
         if clean_pe and not os.path.isfile(clean_pe):
             return {"started": False, "message": f"Target file not found: {clean_pe}"}
 
         def job() -> None:
+            auditor_cls, _, mitre_fn, _, _ = _get_core()
             static_res: Dict[str, Any] = {}
             hdr_res: Dict[str, Any] = {}
             pesieve_res: Dict[str, Any] = {
@@ -184,33 +280,43 @@ class VexaWebApi:
             if clean_pe:
                 bname = os.path.basename(clean_pe)
                 self._emit_progress(1, 14.0, "STAGE 1/5", f"Layer 1: Hashing & stratified entropy ({bname})...", True)
-                auditor = BinarySecurityAuditor.get_cached(clean_pe)
+                auditor = auditor_cls.get_cached(clean_pe)
                 static_res = auditor.analyze_static_and_entropy()
+                if self._cancel_event.is_set():
+                    self._emit_progress(0, 0.0, "CANCELLED", "Audit cancelled by operator.", False)
+                    return
 
                 self._emit_progress(2, 38.0, "STAGE 2/5", f"Layer 2: Parsing PE headers, IAT, Imphash & VUNEs ({bname})...", True)
                 hdr_res = auditor.inspect_pe_headers()
+                if self._cancel_event.is_set():
+                    self._emit_progress(0, 0.0, "CANCELLED", "Audit cancelled by operator.", False)
+                    return
 
                 if pid is not None:
                     self._emit_progress(3, 62.0, "STAGE 3/5", f"Layer 3: Scanning PID {pid} via PE-sieve...", True)
                     pesieve_res = auditor.scan_process_memory_pesieve(pid)
             elif pid is not None:
                 self._emit_progress(3, 45.0, "STAGE 3/5", f"Layer 3: Scanning PID {pid} via PE-sieve...", True)
-                pesieve_res = BinarySecurityAuditor.scan_pid_pesieve(pid)
+                pesieve_res = auditor_cls.scan_pid_pesieve(pid)
+
+            if self._cancel_event.is_set():
+                self._emit_progress(0, 0.0, "CANCELLED", "Audit cancelled by operator.", False)
+                return
 
             self._emit_progress(4, 80.0, "STAGE 4/5", "Layer 4: Auditing OS tokens, drivers, posture & Registry...", True)
-            sys_res = BinarySecurityAuditor.audit_system_and_token(
+            sys_res = auditor_cls.audit_system_and_token(
                 pid,
                 progress_cb=lambda msg: self._emit_progress(4, 88.0, "STAGE 4/5", msg, True),
             )
 
             self._emit_progress(5, 95.0, "STAGE 5/5", "Layer 5: Correlating MITRE ATT&CK & DRM vs Threat Matrix...", True)
-            matrix_res = BinarySecurityAuditor.build_drm_vs_malware_matrix(
+            matrix_res = auditor_cls.build_drm_vs_malware_matrix(
                 static_res,
                 hdr_res,
                 pesieve_res if pid is not None else None,
                 sys_res,
             )
-            mitre_res = map_to_mitre_attack(static_res, hdr_res, pesieve_res, sys_res)
+            mitre_res = mitre_fn(static_res, hdr_res, pesieve_res, sys_res)
 
             self.current_report = {
                 "static": static_res,
@@ -245,56 +351,69 @@ class VexaWebApi:
             return {"started": False, "message": "Enter or pick a running PID for PE-sieve memory scanning."}
 
         def job() -> None:
+            auditor_cls, _, mitre_fn, _, _ = _get_core()
             rep = dict(self.current_report)
             if layer == 1:
                 self._emit_progress(1, 25.0, "LAYER 1", "Analyzing static hashes, DIE & section entropy...", True)
-                rep["static"] = BinarySecurityAuditor.get_cached(clean_pe).analyze_static_and_entropy()
+                rep["static"] = auditor_cls.get_cached(clean_pe).analyze_static_and_entropy()
             elif layer == 2:
                 self._emit_progress(2, 35.0, "LAYER 2", "Inspecting PE headers, IAT, Imphash & VUNEs...", True)
-                rep["headers"] = BinarySecurityAuditor.get_cached(clean_pe).inspect_pe_headers()
+                rep["headers"] = auditor_cls.get_cached(clean_pe).inspect_pe_headers()
             elif layer == 3 and pid is not None:
                 self._emit_progress(3, 45.0, "LAYER 3", f"Scanning live PID {pid} memory via PE-sieve...", True)
                 if clean_pe and os.path.isfile(clean_pe):
-                    rep["pesieve"] = BinarySecurityAuditor.get_cached(clean_pe).scan_process_memory_pesieve(pid)
+                    rep["pesieve"] = auditor_cls.get_cached(clean_pe).scan_process_memory_pesieve(pid)
                 else:
-                    rep["pesieve"] = BinarySecurityAuditor.scan_pid_pesieve(pid)
+                    rep["pesieve"] = auditor_cls.scan_pid_pesieve(pid)
             elif layer == 4:
                 self._emit_progress(4, 50.0, "LAYER 4", "Auditing OS token privileges, drivers & posture...", True)
-                rep["system_audit"] = BinarySecurityAuditor.audit_system_and_token(pid)
+                rep["system_audit"] = auditor_cls.audit_system_and_token(pid)
 
             s = rep.get("static") or {}
             h = rep.get("headers") or {}
             p = rep.get("pesieve")
             sys_a = rep.get("system_audit")
-            rep["drm_vs_malware"] = BinarySecurityAuditor.build_drm_vs_malware_matrix(s, h, p, sys_a)
-            rep["mitre_attack"] = map_to_mitre_attack(s, h, p, sys_a)
+            rep["drm_vs_malware"] = auditor_cls.build_drm_vs_malware_matrix(s, h, p, sys_a)
+            rep["mitre_attack"] = mitre_fn(s, h, p, sys_a)
             self.current_report = rep
             self._emit_js("vexaOnAuditComplete", {"report": self.current_report, "custody": self.custody})
             self._emit_progress(5, 100.0, "DONE", f"Layer {layer} telemetry updated.", False)
 
         return self._begin_worker(job)
 
-    def run_folder_triage(self, folder_path: str) -> Dict[str, Any]:
+    def run_folder_triage(self, folder_path: str, deep_die: bool = False) -> Dict[str, Any]:
         clean_dir = (folder_path or "").strip()
         if not clean_dir or not os.path.isdir(clean_dir):
             return {"started": False, "message": "Select a valid directory for batch directory triage."}
 
         def job() -> None:
-            self._emit_progress(1, 10.0, "DIRECTORY TRIAGE", f"Scanning directory: {os.path.basename(clean_dir)}...", True)
-            data = BinarySecurityAuditor.scan_game_folder(
+            auditor_cls, _, _, _, _ = _get_core()
+            self._emit_progress(1, 5.0, "DIRECTORY TRIAGE", f"Parallel triage queued: {os.path.basename(clean_dir)}...", True)
+            data = auditor_cls.scan_game_folder(
                 clean_dir,
                 detail_progress_cb=lambda pct, ph, msg: self._emit_progress(1, pct, ph, msg, True),
+                deep_die=bool(deep_die),
+                cancel_event=self._cancel_event,
             )
             self.current_folder_report = data
             self._emit_js("vexaOnFolderComplete", {"folder_report": data})
             st = data.get("stats") or {}
-            self._emit_progress(
-                5,
-                100.0,
-                "COMPLETE",
-                f"Directory triage finished: {st.get('pe_files_scanned', 0)} PE files audited.",
-                False,
-            )
+            if data.get("cancelled"):
+                self._emit_progress(
+                    0,
+                    0.0,
+                    "CANCELLED",
+                    f"Directory triage cancelled ({st.get('pe_files_scanned', 0)} PE files audited in {data.get('elapsed_seconds', 0)}s).",
+                    False,
+                )
+            else:
+                self._emit_progress(
+                    5,
+                    100.0,
+                    "COMPLETE",
+                    f"Parallel triage finished: {st.get('pe_files_scanned', 0)} PE files in {data.get('elapsed_seconds', 0)}s ({st.get('non_mz_skipped', 0)} non-MZ skipped).",
+                    False,
+                )
 
         return self._begin_worker(job)
 
@@ -308,6 +427,7 @@ class VexaWebApi:
 
         import webview
 
+        auditor_cls, _, _, html_export_fn, csv_export_fn = _get_core()
         fmt_l = (fmt or "html").lower().strip()
         ext_map = {
             "html": (".html", "VEXA_Forensic_Report.html", ("HTML Forensic Report (*.html)", "All Files (*.*)")),
@@ -330,16 +450,16 @@ class VexaWebApi:
         combined = dict(self.current_report)
         if self.current_folder_report:
             combined["folder_triage"] = self.current_folder_report
-        combined["research_continuity"] = BinarySecurityAuditor.build_research_continuity_summary(
+        combined["research_continuity"] = auditor_cls.build_research_continuity_summary(
             self.current_report or None,
             self.current_folder_report or None,
         )
 
         try:
             if fmt_l == "html":
-                saved = export_corporate_html_report(out_path, combined, custody=self.custody)
+                saved = html_export_fn(out_path, combined, custody=self.custody)
             elif fmt_l == "csv":
-                saved = export_csv_summary(out_path, combined)
+                saved = csv_export_fn(out_path, combined)
             else:
                 with open(out_path, "w", encoding="utf-8") as fh:
                     json.dump({"custody": self.custody, **combined}, fh, indent=2)
@@ -350,7 +470,7 @@ class VexaWebApi:
 
 
 def launch_webview_gui() -> None:
-    """Launch the VEXA v4.0.0 WebView2 Enterprise DFIR desktop application."""
+    """Launch the VEXA v4.1.0 WebView2 Enterprise Digital Forensics Hub."""
     import webview
     from webview.dom import DOMEventHandler
 
@@ -361,7 +481,7 @@ def launch_webview_gui() -> None:
     ico_path = get_resource_path(os.path.join("assets", "vexa_logo.ico"))
 
     window = webview.create_window(
-        title="VEXA v4.0.0 // Digital Forensics & DRM Research Suite",
+        title="VEXA v4.1.0 // Enterprise Digital Forensics Hub",
         url=index_url,
         js_api=api,
         width=1320,
@@ -390,6 +510,7 @@ def launch_webview_gui() -> None:
             window.dom.document.events.drop += DOMEventHandler(_on_drop, True, True)
         except Exception:
             pass
+        threading.Thread(target=_get_core, daemon=True).start()
 
     window.events.shown += _on_shown
     webview.start(

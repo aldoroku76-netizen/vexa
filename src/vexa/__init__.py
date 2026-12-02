@@ -1,13 +1,25 @@
-"""VEXA Forensic Suite: Windows PE, DRM virtualization, and in-memory forensic auditor."""
+"""VEXA Forensic Hub: Windows PE, DRM virtualization, and in-memory forensic orchestrator."""
 
-from vexa.resource_resolver import get_resource_path
-from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
+from typing import Any
 
-__version__ = "4.0.0"
+from vexa.utils.paths import get_external_bin_path, get_resource_path
+
+__version__ = "4.1.0"
+__author__ = "Timotius"
 
 __all__ = [
     "__version__",
+    "__author__",
     "BinarySecurityAuditor",
     "InvalidPEFormatError",
     "get_resource_path",
+    "get_external_bin_path",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("BinarySecurityAuditor", "InvalidPEFormatError"):
+        from vexa import sec_auditor_core
+
+        return getattr(sec_auditor_core, name)
+    raise AttributeError(f"module 'vexa' has no attribute {name!r}")

@@ -1,10 +1,5 @@
-import os
-import sys
+"""Backward-compatible path resolver re-exports for VEXA modules."""
 
-def get_resource_path(relative_path: str) -> str:
-    base_path = getattr(
-        sys,
-        "_MEIPASS",
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")),
-    )
-    return os.path.join(base_path, relative_path)
+from vexa.utils.paths import get_external_bin_path, get_resource_path
+
+__all__ = ["get_external_bin_path", "get_resource_path"]
