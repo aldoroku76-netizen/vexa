@@ -1,4 +1,4 @@
-"""Native Windows WebView2 bridge for VEXA v4.1.1 Enterprise Digital Forensics Hub."""
+"""Native Windows WebView2 bridge for VEXA v4.2.0 Enterprise Digital Forensics Hub."""
 
 import json
 import os
@@ -13,18 +13,26 @@ from vexa.utils.paths import get_resource_path, load_user_prefs, save_user_prefs
 from vexa.win_integration import apply_hwnd_icon_and_dark_titlebar, init_windows_app_id
 
 _CORE_LOCK = threading.Lock()
-_CORE_CACHE: Optional[Tuple[Any, Any, Any, Any, Any]] = None
+_CORE_CACHE: Optional[Tuple[Any, ...]] = None
 
 
-def _get_core() -> Tuple[Any, Any, Any, Any, Any]:
-    """Lazily import heavy PE, MITRE, and exporter modules so GUI renders in <1.5s."""
+def _get_core() -> Tuple[Any, ...]:
+    """Lazily import heavy PE, MITRE, IOC, unpacker, and exporter modules so GUI renders in <1.5s."""
     global _CORE_CACHE
     if _CORE_CACHE is not None:
         return _CORE_CACHE
     with _CORE_LOCK:
         if _CORE_CACHE is None:
+            from vexa.core.evidence_explainer import explain_forensic_findings
             from vexa.core.mitre_mapper import map_to_mitre_attack
             from vexa.core.report_exporter import export_corporate_html_report, export_csv_summary
+            from vexa.core.string_ioc_extractor import extract_strings_and_iocs
+            from vexa.core.unpacker_engine import (
+                carve_embedded_payloads,
+                detect_unpack_opportunities,
+                dynamic_unpack_and_reaudit,
+                static_unpack_upx_and_diff,
+            )
             from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
             _CORE_CACHE = (
@@ -33,6 +41,12 @@ def _get_core() -> Tuple[Any, Any, Any, Any, Any]:
                 map_to_mitre_attack,
                 export_corporate_html_report,
                 export_csv_summary,
+                extract_strings_and_iocs,
+                explain_forensic_findings,
+                detect_unpack_opportunities,
+                static_unpack_upx_and_diff,
+                carve_embedded_payloads,
+                dynamic_unpack_and_reaudit,
             )
     return _CORE_CACHE
 
@@ -128,7 +142,7 @@ class VexaWebApi:
 
     def get_initial_state(self) -> Dict[str, Any]:
         return {
-            "version": "4.1.1",
+            "version": "4.2.0",
             "author": "Timotius",
             "custody": self.custody,
             "prefs": self.get_preferences(),
@@ -145,7 +159,7 @@ class VexaWebApi:
         result = self._window.create_file_dialog(
             webview.FileDialog.OPEN,
             allow_multiple=False,
-            file_types=("PE Binaries (*.exe;*.dll;*.sys;*.ocx;*.scr;*.asi;*.pyd)", "All Files (*.*)"),
+            file_types=("PE Binaries (*.exe;*.dll;*.sys;*.ocx;*.scr;*.asi;*.pyd;*.bin)", "All Files (*.*)"),
         )
         if result and len(result) > 0:
             path = str(result[0])
@@ -163,7 +177,7 @@ class VexaWebApi:
         return {"path": ""}
 
     def list_processes(self) -> List[Dict[str, Any]]:
-        auditor_cls, _, _, _, _ = _get_core()
+        auditor_cls = _get_core()[0]
         return auditor_cls.list_running_processes()
 
     def copy_to_clipboard(self, text: str) -> Dict[str, Any]:
@@ -248,9 +262,23 @@ class VexaWebApi:
             return {"started": False, "message": f"Target file not found: {clean_pe}"}
 
         def job() -> None:
-            auditor_cls, _, mitre_fn, _, _ = _get_core()
+            (
+                auditor_cls,
+                _,
+                mitre_fn,
+                _,
+                _,
+                extract_iocs_fn,
+                explain_fn,
+                detect_unpack_fn,
+                _,
+                _,
+                _,
+            ) = _get_core()
             static_res: Dict[str, Any] = {}
             hdr_res: Dict[str, Any] = {}
+            iocs_res: Dict[str, Any] = {"total_iocs": 0, "categories": {}, "items": [], "xor_detections": []}
+            unpack_opp: Dict[str, Any] = {"recommended": False, "reasons": []}
             pesieve_res: Dict[str, Any] = {
                 "status": "skipped",
                 "reason": "No live PID provided",
@@ -267,8 +295,10 @@ class VexaWebApi:
                     self._emit_progress(0, 0.0, "CANCELLED", "Audit cancelled by operator.", False)
                     return
 
-                self._emit_progress(2, 38.0, "STAGE 2/5", f"Layer 2: Parsing PE headers, IAT, Imphash & VUNEs ({bname})...", True)
+                self._emit_progress(2, 36.0, "STAGE 2/5", f"Layer 2: Parsing PE headers, IAT, Imphash & Strings/XOR ({bname})...", True)
                 hdr_res = auditor.inspect_pe_headers()
+                iocs_res = extract_iocs_fn(clean_pe, sections=static_res.get("sections"))
+                unpack_opp = detect_unpack_fn(clean_pe, static_res=static_res, hdr_res=hdr_res)
                 if self._cancel_event.is_set():
                     self._emit_progress(0, 0.0, "CANCELLED", "Audit cancelled by operator.", False)
                     return
@@ -290,7 +320,7 @@ class VexaWebApi:
                 progress_cb=lambda msg: self._emit_progress(4, 88.0, "STAGE 4/5", msg, True),
             )
 
-            self._emit_progress(5, 95.0, "STAGE 5/5", "Layer 5: Correlating MITRE ATT&CK & DRM vs Threat Matrix...", True)
+            self._emit_progress(5, 95.0, "STAGE 5/5", "Layer 5: Correlating Explainable Evidence, MITRE & DRM Matrix...", True)
             matrix_res = auditor_cls.build_drm_vs_malware_matrix(
                 static_res,
                 hdr_res,
@@ -298,10 +328,14 @@ class VexaWebApi:
                 sys_res,
             )
             mitre_res = mitre_fn(static_res, hdr_res, pesieve_res, sys_res)
+            findings_res = explain_fn(static_res, hdr_res, iocs_res, pesieve_res, sys_res, None)
 
             self.current_report = {
                 "static": static_res,
                 "headers": hdr_res,
+                "string_iocs": iocs_res,
+                "unpack_opportunities": unpack_opp,
+                "evidence_findings": findings_res,
                 "pesieve": pesieve_res,
                 "system_audit": sys_res,
                 "drm_vs_malware": matrix_res,
@@ -332,11 +366,24 @@ class VexaWebApi:
             return {"started": False, "message": "Enter or pick a running PID for PE-sieve memory scanning."}
 
         def job() -> None:
-            auditor_cls, _, mitre_fn, _, _ = _get_core()
+            (
+                auditor_cls,
+                _,
+                mitre_fn,
+                _,
+                _,
+                extract_iocs_fn,
+                explain_fn,
+                _,
+                _,
+                _,
+                _,
+            ) = _get_core()
             rep = dict(self.current_report)
             if layer == 1:
                 self._emit_progress(1, 25.0, "LAYER 1", "Analyzing static hashes, DIE & section entropy...", True)
                 rep["static"] = auditor_cls.get_cached(clean_pe).analyze_static_and_entropy()
+                rep["string_iocs"] = extract_iocs_fn(clean_pe, sections=rep["static"].get("sections"))
             elif layer == 2:
                 self._emit_progress(2, 35.0, "LAYER 2", "Inspecting PE headers, IAT, Imphash & VUNEs...", True)
                 rep["headers"] = auditor_cls.get_cached(clean_pe).inspect_pe_headers()
@@ -354,11 +401,83 @@ class VexaWebApi:
             h = rep.get("headers") or {}
             p = rep.get("pesieve")
             sys_a = rep.get("system_audit")
+            iocs_a = rep.get("string_iocs") or {}
             rep["drm_vs_malware"] = auditor_cls.build_drm_vs_malware_matrix(s, h, p, sys_a)
             rep["mitre_attack"] = mitre_fn(s, h, p, sys_a)
+            rep["evidence_findings"] = explain_fn(s, h, iocs_a, p, sys_a, rep.get("unpack_result"))
             self.current_report = rep
             self._emit_js("vexaOnAuditComplete", {"report": self.current_report, "custody": self.custody})
             self._emit_progress(5, 100.0, "DONE", f"Layer {layer} telemetry updated.", False)
+
+        return self._begin_worker(job)
+
+    def run_static_unpack_upx(self, pe_path: str) -> Dict[str, Any]:
+        clean = (pe_path or "").strip()
+        if not clean or not os.path.isfile(clean):
+            return {"started": False, "message": "Select a valid PE binary to unpack with UPX."}
+
+        def job() -> None:
+            unpack_fn = _get_core()[8]
+            self._emit_progress(1, 30.0, "STATIC UNPACK", "Decompressing target in isolated quarantine via upx.exe...", True)
+            res = unpack_fn(clean, before_report=self.current_report or None)
+            if res.get("ok") and self.current_report:
+                self.current_report["unpack_diff"] = res.get("diff")
+            self._emit_js("vexaOnUnpackComplete", res)
+            self._emit_progress(
+                5,
+                100.0 if res.get("ok") else 0.0,
+                "COMPLETE" if res.get("ok") else "ERROR",
+                "Static UPX unpack & re-audit finished." if res.get("ok") else (res.get("message") or "UPX unpack failed"),
+                False,
+            )
+
+        return self._begin_worker(job)
+
+    def run_carve_payloads(self, pe_path: str) -> Dict[str, Any]:
+        clean = (pe_path or "").strip()
+        if not clean or not os.path.isfile(clean):
+            return {"started": False, "message": "Select a valid PE binary to scan overlays & .rsrc."}
+
+        def job() -> None:
+            explain_fn = _get_core()[6]
+            carve_fn = _get_core()[9]
+            self._emit_progress(2, 40.0, "CARVING", "Scanning overlay & .rsrc for embedded PEs, ZIPs & scripts...", True)
+            res = carve_fn(clean, write_files=True)
+            if self.current_report and res.get("ok"):
+                self.current_report["carve_result"] = res
+                self.current_report["evidence_findings"] = explain_fn(
+                    self.current_report.get("static"),
+                    self.current_report.get("headers"),
+                    self.current_report.get("string_iocs"),
+                    self.current_report.get("pesieve"),
+                    self.current_report.get("system_audit"),
+                    res,
+                )
+            self._emit_js("vexaOnCarveComplete", res)
+            cnt = len(res.get("carved_payloads") or [])
+            self._emit_progress(5, 100.0, "COMPLETE", f"Payload carver finished: {cnt} artifact(s) extracted to quarantine.", False)
+
+        return self._begin_worker(job)
+
+    def run_dynamic_unpack(self, pid_str: str) -> Dict[str, Any]:
+        clean_pid = (pid_str or "").strip()
+        if not clean_pid.isdigit() or int(clean_pid) <= 0:
+            return {"started": False, "message": "Attach a valid running PID (> 0) before dynamic memory unpacking."}
+        pid = int(clean_pid)
+
+        def job() -> None:
+            dyn_fn = _get_core()[10]
+            self._emit_progress(3, 35.0, "DYNAMIC UNPACK", f"Dumping & reconstructing modules from PID {pid} via PE-sieve...", True)
+            res = dyn_fn(pid)
+            self._emit_js("vexaOnDynamicUnpackComplete", res)
+            cnt = len(res.get("dumped_payloads") or [])
+            self._emit_progress(
+                5,
+                100.0 if res.get("ok") else 0.0,
+                "COMPLETE" if res.get("ok") else "ERROR",
+                f"Dynamic unpack complete: {cnt} dumped payload(s) ready for inspection." if res.get("ok") else (res.get("message") or "Dynamic unpack failed"),
+                False,
+            )
 
         return self._begin_worker(job)
 
@@ -368,7 +487,7 @@ class VexaWebApi:
             return {"started": False, "message": "Select a valid directory for batch directory triage."}
 
         def job() -> None:
-            auditor_cls, _, _, _, _ = _get_core()
+            auditor_cls = _get_core()[0]
             self._emit_progress(1, 5.0, "DIRECTORY TRIAGE", f"Parallel triage queued: {os.path.basename(clean_dir)}...", True)
             data = auditor_cls.scan_game_folder(
                 clean_dir,
@@ -408,7 +527,7 @@ class VexaWebApi:
 
         import webview
 
-        auditor_cls, _, _, html_export_fn, csv_export_fn = _get_core()
+        auditor_cls, _, _, html_export_fn, csv_export_fn, *_ = _get_core()
         fmt_l = (fmt or "html").lower().strip()
         ext_map = {
             "html": (".html", "VEXA_Forensic_Report.html", ("HTML Forensic Report (*.html)", "All Files (*.*)")),
@@ -451,7 +570,7 @@ class VexaWebApi:
 
 
 def launch_webview_gui() -> None:
-    """Launch the VEXA v4.1.1 WebView2 Enterprise Digital Forensics Hub."""
+    """Launch the VEXA v4.2.0 WebView2 Enterprise Digital Forensics Hub."""
     import webview
     from webview.dom import DOMEventHandler
 
@@ -462,11 +581,11 @@ def launch_webview_gui() -> None:
     ico_path = get_resource_path(os.path.join("assets", "vexa_logo.ico"))
 
     window = webview.create_window(
-        title="VEXA v4.1.1 // Enterprise Digital Forensics Hub",
+        title="VEXA v4.2.0 // Enterprise Digital Forensics Hub",
         url=index_url,
         js_api=api,
-        width=1340,
-        height=850,
+        width=1360,
+        height=860,
         min_size=(1060, 680),
         background_color="#09090B",
         text_select=True,

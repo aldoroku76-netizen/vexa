@@ -88,8 +88,21 @@ VEXA applies **proof-gated classification** to eliminate false positives on comm
 | **HIGH-RISK THREAT** (`HIGH` / `CRITICAL`) | Tampered Authenticode signature, verified malicious API call-site xrefs (`WriteProcessMemory` / `CreateRemoteThread` verified in `.text`), ransomware shadow-copy deletion commands (`vssadmin`), stealer webhooks, or live `PE-sieve` memory implants. | Terbukti berisiko tinggi/berbahaya. Jangan jalankan di host utama; analisis hanya di VM/Sandbox terisolasi. |
 
 ### Exporting Chain-of-Custody Evidence
-1. On **`[00] EXECUTIVE OVERVIEW`**, enter **`Case ID`** and **`Examiner / Analyst`** (hashes `SHA-256`, `MD5`, and `Imphash` populate automatically).
-2. Click **`EXPORT`** -> choose:
-   - **HTML Forensic Report**: Standalone, offline, print-ready corporate report with Chain-of-Custody hashes and MITRE ATT&CK table (XSS-escaped).
+1. On **`[00] EXECUTIVE OVERVIEW`**, review the **"Why Flagged? Concrete Evidence Breakdown"** accordion cards to verify API chains, exact file offsets, and false-positive notes.
+2. Enter **`Case ID`** and **`Examiner / Analyst`** (hashes `SHA-256`, `MD5`, and `Imphash` populate automatically).
+3. Click **`EXPORT`** -> choose:
+   - **HTML Forensic Report**: Standalone, offline, print-ready corporate report with Chain-of-Custody hashes, MITRE ATT&CK table, Why Flagged? explanations, String IOCs/XOR hits, and Unpack Diff.
    - **JSON Telemetry**: Complete machine-readable 5-layer telemetry + research continuity metadata.
    - **CSV Triage Summary**: Flat spreadsheet summary for SOC case tracking or batch folder review.
+
+---
+
+## 6. Inspecting Strings/XOR (`[07]`) & Safe Unpacking / Carving (`[08]`) (`v4.2.0`)
+
+- **Strings, IOCs & Single-Byte XOR (`[07] STRINGS & IOCS`)**: View categorized ASCII/UTF-16LE URLs, Discord webhooks, shadow-copy deletion commands (`vssadmin`), Base64/PowerShell blobs, and single-byte XOR (`0x01..0xFF`) decoded strings from high-entropy sections.
+- **Static UPX Unpack & Payload Carver (`[08] UNPACK & CARVER`)**:
+  - When packing or overlay payloads are detected, click the contextual **`UNPACK & RE-AUDIT`** banner on `[00]`.
+  - **`UNPACK UPX & RE-AUDIT`**: Decompresses a quarantined copy (`./forensic_dumps/unpacked/<sha256>/`) via external `bin/upx/upx.exe`, automatically re-audits it, and displays the **Before vs. After Unpack Diff** (entropy drop + newly revealed IAT APIs and IOCs).
+  - **`CARVE OVERLAY & .RSRC`**: Extracts hidden secondary PE executables, ZIP archives, or scripts as non-executable `.bin` files for one-click inspection in VEXA or `PE-bear.exe`.
+  - **`DYNAMIC UNPACK (PE-SIEVE)`** *(VM/Sandbox Only)*: After safety confirmation, runs `pe-sieve64.exe /dmode 3 /imp 3` on an attached live PID and lists all reconstructed payloads for instant re-auditing.
+

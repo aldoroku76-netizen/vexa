@@ -527,6 +527,7 @@ class BinarySecurityAuditor:
                                 "index": idx,
                                 "name": sec_name,
                                 "va": hex(section.VirtualAddress),
+                                "raw_offset": raw_ptr,
                                 "vsize": section.Misc_VirtualSize,
                                 "rsize": raw_sz,
                                 "entropy": sec_entropy,
@@ -593,6 +594,14 @@ class BinarySecurityAuditor:
 
         tls_callbacks = self._extract_tls_callbacks(self.pe)
         imported_dlls, flagged_iat = self._extract_flagged_iat(self.pe)
+        all_apis_set = set()
+        if hasattr(self.pe, "DIRECTORY_ENTRY_IMPORT"):
+            for entry in self.pe.DIRECTORY_ENTRY_IMPORT:
+                for imp in entry.imports:
+                    if imp.name:
+                        all_apis_set.add(imp.name.decode("utf-8", errors="ignore"))
+        all_imported_apis = sorted(all_apis_set)[:2000]
+        imported_api_count = len(all_apis_set)
         try:
             imphash = self.pe.get_imphash() or ""
         except Exception:
@@ -673,6 +682,8 @@ class BinarySecurityAuditor:
             "tls_callbacks": tls_callbacks,
             "imported_dll_count": len(imported_dlls),
             "imported_dlls": imported_dlls[:100],
+            "imported_api_count": imported_api_count,
+            "imported_apis": all_imported_apis,
             "imphash": imphash,
             "flagged_iat": flagged_iat,
             "rwx_sections": rwx_secs,

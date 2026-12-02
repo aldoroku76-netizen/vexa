@@ -169,6 +169,10 @@
     $("verdict-actions").innerHTML = actions.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
     renderGauge(score, tone);
 
+    renderUnpackBanner(rep.unpack_opportunities);
+    renderEvidenceFindings(rep.evidence_findings || []);
+    renderStringsAndXor(rep.string_iocs || {});
+
     $("mitre-count-pill").textContent = `${mitre.length} technique${mitre.length === 1 ? "" : "s"}`;
     const mBody = $("overview-mitre-body");
     mBody.innerHTML = mitre.length
@@ -361,7 +365,7 @@
   // External Engine Status Strip & PE-bear Launcher
   function renderEngines(engines) {
     appState.engines = engines || {};
-    ["diec", "pe-bear", "pe-sieve64"].forEach((key) => {
+    ["diec", "pe-bear", "pe-sieve64", "upx"].forEach((key) => {
       const pill = $(`eng-pill-${key}`);
       const info = appState.engines[key];
       if (!pill || !info) return;
@@ -373,6 +377,210 @@
     if (appState.activeEngineKey && !$("engine-modal").hidden) {
       openEngineModal(appState.activeEngineKey);
     }
+  }
+
+  // v4.2.0: Contextual Unpack Banner, Explainable Evidence Accordion, Strings/XOR, & Unpacker/Carver
+  function renderUnpackBanner(opp) {
+    const banner = $("unpack-banner");
+    if (!opp || !opp.recommended) {
+      banner.hidden = true;
+      return;
+    }
+    const reasons = (opp.reasons || []).join("; ") || "Packing or embedded payload indicators detected";
+    $("unpack-banner-msg").textContent = `${reasons}. Unpack or carve inside isolated quarantine and re-audit.`;
+    banner.hidden = false;
+  }
+
+  function renderEvidenceFindings(findings) {
+    const list = $("why-flagged-list");
+    const items = Array.isArray(findings) ? findings : [];
+    $("evidence-count-pill").textContent = `${items.length} finding${items.length === 1 ? "" : "s"}`;
+    if (!items.length) {
+      list.innerHTML = '<div class="empty-cell">No explainable evidence cards generated yet.</div>';
+      return;
+    }
+    list.innerHTML = items
+      .map((f, idx) => {
+        const sev = String(f.severity || "INFO").toLowerCase();
+        const openCls = idx === 0 ? " is-open" : "";
+        const evHtml = (f.evidence || []).map((e) => `<li>${escapeHtml(e)}</li>`).join("");
+        return `<div class="ev-card sev-${escapeHtml(sev)}${openCls}">
+          <button type="button" class="ev-head">
+            <span>${escapeHtml(f.title)}</span>
+            <span class="ev-head-meta">
+              <span class="badge badge-${escapeHtml(sev)}">${escapeHtml(f.severity)}</span>
+              <span class="pill mono">${escapeHtml(f.mitre_id || "NONE")}</span>
+            </span>
+          </button>
+          <div class="ev-body">
+            <p>${escapeHtml(f.why_suspicious)}</p>
+            <div class="eyebrow">Concrete Forensic Evidence</div>
+            <ul class="ev-list">${evHtml}</ul>
+            <div class="ev-fp"><strong>False-Positive Calibration:</strong> ${escapeHtml(f.false_positive_context)}</div>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll(".ev-head").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btn.parentElement.classList.toggle("is-open");
+      });
+    });
+  }
+
+  function renderStringsAndXor(iocs) {
+    appState.stringIocs = iocs || { items: [], xor_detections: [] };
+    renderFilteredIocs();
+
+    const xors = appState.stringIocs.xor_detections || [];
+    $("xor-count-pill").textContent = `${xors.length} XOR hit${xors.length === 1 ? "" : "s"}`;
+    const xBody = $("xor-table-body");
+    xBody.innerHTML = xors.length
+      ? xors
+          .map(
+            (x) => `<tr>
+              <td class="mono">${escapeHtml(x.key_hex)}</td>
+              <td class="mono">${escapeHtml(x.section)}</td>
+              <td class="mono">${escapeHtml(x.file_offset)}</td>
+              <td class="mono">${escapeHtml(x.marker)}</td>
+              <td class="mono">${escapeHtml(x.decoded_preview)}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="5" class="empty-cell">No single-byte XOR obfuscated markers detected.</td></tr>';
+  }
+
+  function renderFilteredIocs() {
+    const allItems = (appState.stringIocs && appState.stringIocs.items) || [];
+    const catFilter = $("ioc-cat-filter").value;
+    const query = $("ioc-search-input").value.trim().toLowerCase();
+    const filtered = allItems.filter((it) => {
+      if (catFilter !== "all" && it.category !== catFilter) return false;
+      if (!query) return true;
+      return (
+        String(it.value || "").toLowerCase().includes(query) ||
+        String(it.rule || "").toLowerCase().includes(query) ||
+        String(it.offset || "").toLowerCase().includes(query)
+      );
+    });
+    $("ioc-count-pill").textContent = `${filtered.length} / ${allItems.length} IOCs`;
+    const body = $("ioc-table-body");
+    body.innerHTML = filtered.length
+      ? filtered
+          .map(
+            (it) => `<tr>
+              <td class="mono">${escapeHtml(it.category)}</td>
+              <td class="mono">${escapeHtml(it.encoding)} @ ${escapeHtml(it.offset)}</td>
+              <td>${escapeHtml(it.rule)}</td>
+              <td class="mono">${escapeHtml(it.value)}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="4" class="empty-cell">No matching IOC strings extracted.</td></tr>';
+  }
+
+  function inspectTargetInVexa(path) {
+    if (!path) return;
+    $("target-input").value = path;
+    switchTab("overview");
+    runFullAudit();
+  }
+
+  async function inspectInPebear(path) {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const res = await window.pywebview.api.open_pebear(path || "");
+    if (res && res.ok) showToast("Launched PE-bear on quarantined payload");
+    else if (res && res.missing) openEngineModal("pe-bear");
+    else if (res && res.message) showToast(res.message);
+  }
+
+  function renderUnpackResult(res) {
+    if (!res || !res.ok) {
+      if (res && res.missing) openEngineModal(res.engine || "upx");
+      if (res && res.message) showToast(res.message);
+      return;
+    }
+    appState.unpackedPath = res.unpacked_path || "";
+    const diff = res.diff || {};
+    $("unpack-path-pill").textContent = res.unpacked_path || "Unpacked";
+    $("diff-entropy").textContent = `${diff.entropy_before} -> ${diff.entropy_after} (delta ${diff.entropy_delta})`;
+    $("diff-apis-count").textContent = `${diff.api_count_before} -> ${diff.api_count_after} (+${(diff.newly_revealed_apis || []).length} new)`;
+    $("diff-findings-count").textContent = `${(diff.newly_revealed_findings || []).length} new high/critical`;
+    $("btn-inspect-unpacked").disabled = !appState.unpackedPath;
+    $("btn-pebear-unpacked").disabled = !appState.unpackedPath;
+    $("diff-details-pre").textContent = JSON.stringify(diff, null, 2);
+    switchTab("unpacker");
+    showToast("Static UPX unpack & re-audit complete");
+  }
+
+  function renderCarveResult(res) {
+    const items = (res && res.carved_payloads) || [];
+    $("carve-count-pill").textContent = `${items.length} carved`;
+    const body = $("carve-table-body");
+    body.innerHTML = items.length
+      ? items
+          .map(
+            (c) => `<tr>
+              <td class="mono">${escapeHtml(c.type)}</td>
+              <td class="mono">${escapeHtml(c.region)}</td>
+              <td class="mono">${escapeHtml(c.offset)}</td>
+              <td class="mono">${Number(c.size_bytes || 0).toLocaleString()}</td>
+              <td class="mono">${escapeHtml(c.filename)}</td>
+              <td>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-primary btn-sm carve-inspect" data-path="${escapeHtml(c.carved_path || "")}">Inspect in VEXA</button>
+                  <button type="button" class="btn btn-secondary btn-sm carve-pebear" data-path="${escapeHtml(c.carved_path || "")}">PE-bear</button>
+                </div>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="6" class="empty-cell">No embedded PEs, ZIPs, or scripts found in overlay or .rsrc.</td></tr>';
+
+    body.querySelectorAll(".carve-inspect").forEach((b) => {
+      b.addEventListener("click", () => inspectTargetInVexa(b.dataset.path));
+    });
+    body.querySelectorAll(".carve-pebear").forEach((b) => {
+      b.addEventListener("click", () => inspectInPebear(b.dataset.path));
+    });
+    switchTab("unpacker");
+  }
+
+  function renderDynamicUnpackResult(res) {
+    if (!res || !res.ok) {
+      if (res && res.missing) openEngineModal(res.engine || "pe-sieve64");
+      if (res && res.message) showToast(res.message);
+      return;
+    }
+    const items = res.dumped_payloads || [];
+    $("dyn-count-pill").textContent = `${items.length} dumped`;
+    const body = $("dyn-table-body");
+    body.innerHTML = items.length
+      ? items
+          .map(
+            (d) => `<tr>
+              <td class="mono">${escapeHtml(d.rel_path || d.filename)}</td>
+              <td class="mono">${Number(d.size_bytes || 0).toLocaleString()}</td>
+              <td class="mono">${escapeHtml(d.sha256)}</td>
+              <td>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-primary btn-sm dyn-inspect" data-path="${escapeHtml(d.path || "")}">Re-Audit in VEXA</button>
+                  <button type="button" class="btn btn-secondary btn-sm dyn-pebear" data-path="${escapeHtml(d.path || "")}">PE-bear</button>
+                </div>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="4" class="empty-cell">No modified/implanted payloads dumped by PE-sieve for this PID.</td></tr>';
+
+    body.querySelectorAll(".dyn-inspect").forEach((b) => {
+      b.addEventListener("click", () => inspectTargetInVexa(b.dataset.path));
+    });
+    body.querySelectorAll(".dyn-pebear").forEach((b) => {
+      b.addEventListener("click", () => inspectInPebear(b.dataset.path));
+    });
+    switchTab("unpacker");
   }
 
   function openEngineModal(engineKey) {
@@ -424,6 +632,9 @@
   };
   window.vexaOnAuditComplete = renderAudit;
   window.vexaOnFolderComplete = renderFolder;
+  window.vexaOnUnpackComplete = renderUnpackResult;
+  window.vexaOnCarveComplete = renderCarveResult;
+  window.vexaOnDynamicUnpackComplete = renderDynamicUnpackResult;
   window.vexaOnError = (err) => showToast(err.message || "Forensic error occurred");
   window.vexaOnIdle = () => {
     $("btn-cancel-scan").hidden = true;
@@ -532,9 +743,60 @@
         $("proc-modal").hidden = true;
         $("tutorial-modal").hidden = true;
         $("credits-modal").hidden = true;
+        $("vm-confirm-modal").hidden = true;
         closeEngineModal();
       }
     });
+
+    const isoUnpack = $("iso-unpacker-node");
+    if (isoUnpack) {
+      isoUnpack.addEventListener("click", () => switchTab("unpacker"));
+      isoUnpack.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") switchTab("unpacker");
+      });
+    }
+    $("btn-banner-carve").addEventListener("click", () => switchTab("unpacker"));
+    $("btn-banner-unpack").addEventListener("click", async () => {
+      const p = $("target-input").value;
+      const opp = appState.report && appState.report.unpack_opportunities;
+      if (opp && opp.upx_detected) {
+        const res = await window.pywebview.api.run_static_unpack_upx(p);
+        if (!res.started && res.message) showToast(res.message);
+      } else {
+        const res = await window.pywebview.api.run_carve_payloads(p);
+        if (!res.started && res.message) showToast(res.message);
+      }
+    });
+    $("btn-upx-unpack").addEventListener("click", async () => {
+      const res = await window.pywebview.api.run_static_unpack_upx($("target-input").value);
+      if (!res.started && res.message) showToast(res.message);
+    });
+    $("btn-carve-payloads").addEventListener("click", async () => {
+      const res = await window.pywebview.api.run_carve_payloads($("target-input").value);
+      if (!res.started && res.message) showToast(res.message);
+    });
+    $("btn-inspect-unpacked").addEventListener("click", () => inspectTargetInVexa(appState.unpackedPath));
+    $("btn-pebear-unpacked").addEventListener("click", () => inspectInPebear(appState.unpackedPath));
+
+    $("btn-dyn-unpack").addEventListener("click", () => {
+      const pid = $("pid-input").value.trim();
+      if (!pid || !/^\d+$/.test(pid) || Number(pid) <= 0) {
+        showToast("Attach a live running PID via PICK PROC first.");
+        return;
+      }
+      $("vm-confirm-pid").textContent = pid;
+      $("vm-confirm-modal").hidden = false;
+    });
+    $("btn-vm-confirm-close").addEventListener("click", () => { $("vm-confirm-modal").hidden = true; });
+    $("btn-vm-confirm-cancel").addEventListener("click", () => { $("vm-confirm-modal").hidden = true; });
+    $("btn-vm-confirm-run").addEventListener("click", async () => {
+      $("vm-confirm-modal").hidden = true;
+      const res = await window.pywebview.api.run_dynamic_unpack($("pid-input").value);
+      if (!res.started && res.message) showToast(res.message);
+    });
+
+    $("ioc-cat-filter").addEventListener("change", renderFilteredIocs);
+    $("ioc-search-input").addEventListener("input", renderFilteredIocs);
 
     $("btn-copy-sha256").addEventListener("click", async () => {
       const sha = $("custody-sha256").textContent.trim();

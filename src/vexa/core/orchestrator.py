@@ -37,6 +37,16 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "author": "hasherezade",
         "license": "BSD-2-Clause",
     },
+    "upx": {
+        "display_name": "UPX (Ultimate Packer for eXecutables)",
+        "short_label": "UPX",
+        "tool_folder": "upx",
+        "alt_folders": ("UPX",),
+        "exe_name": "upx.exe",
+        "release_url": "https://github.com/upx/upx/releases",
+        "author": "Markus Oberhumer, Laszlo Molnar & John Reiser",
+        "license": "GPL-2.0",
+    },
 }
 
 

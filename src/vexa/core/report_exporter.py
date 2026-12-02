@@ -6,6 +6,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
+from vexa.core.evidence_explainer import explain_forensic_findings
 from vexa.core.mitre_mapper import map_to_mitre_attack
 
 
@@ -65,7 +66,10 @@ def generate_corporate_html_report(
     p = report_data.get("pesieve") or {}
     sys_a = report_data.get("system_audit") or {}
     drm = report_data.get("drm_vs_malware") or {}
+    iocs = report_data.get("string_iocs") or {}
     mitre = report_data.get("mitre_attack") or map_to_mitre_attack(s, h, p, sys_a)
+    findings = report_data.get("evidence_findings") or explain_forensic_findings(s, h, iocs, p, sys_a, report_data.get("unpack_result"))
+    unpack_diff = report_data.get("unpack_diff") or ((report_data.get("unpack_result") or {}).get("diff") if isinstance(report_data.get("unpack_result"), dict) else None)
 
     cust = custody or {}
     case_id = cust.get("case_id") or f"CASE-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
@@ -108,6 +112,58 @@ def generate_corporate_html_report(
     drm_ind = "".join(f"<li>{_esc(i)}</li>" for i in (drm.get("drm_indicators") or [])) or "<li class='muted'>None</li>"
     mal_ind = "".join(f"<li>{_esc(i)}</li>" for i in (drm.get("malware_indicators") or [])) or "<li class='muted'>None</li>"
 
+    finding_cards = "\n".join(
+        f"<div class='card' style='margin-bottom:10px;'>"
+        f"<div style='display:flex; justify-content:space-between; align-items:center;'>"
+        f"<strong>{_esc(f.get('title'))}</strong>"
+        f"<span><span class='badge badge-{_esc(str(f.get('severity', 'INFO')).lower())}'>{_esc(f.get('severity'))}</span> "
+        f"<code>{_esc(f.get('mitre_id'))}</code></span></div>"
+        f"<p style='margin:8px 0;'>{_esc(f.get('why_suspicious'))}</p>"
+        f"<div class='kv-label'>Concrete Evidence</div>"
+        f"<ul>{''.join(f'<li><code>{_esc(ev)}</code></li>' for ev in (f.get('evidence') or []))}</ul>"
+        f"<div class='kv-label'>False-Positive Calibration</div>"
+        f"<p class='muted' style='margin:4px 0 0;'>{_esc(f.get('false_positive_context'))}</p>"
+        f"</div>"
+        for f in findings
+    ) or "<div class='card muted'>No explainable evidence records generated.</div>"
+
+    ioc_rows = "\n".join(
+        f"<tr><td><code>{_esc(it.get('category'))}</code></td>"
+        f"<td><code>{_esc(it.get('encoding'))}@{_esc(it.get('offset'))}</code></td>"
+        f"<td>{_esc(it.get('rule'))}</td>"
+        f"<td><code>{_esc(it.get('value'))}</code></td></tr>"
+        for it in (iocs.get("items") or [])[:50]
+    ) or "<tr><td colspan='4' class='muted'>No suspicious static strings or IOCs extracted.</td></tr>"
+
+    xor_rows = "\n".join(
+        f"<tr><td><code>{_esc(x.get('key_hex'))}</code></td>"
+        f"<td><code>{_esc(x.get('section'))}@{_esc(x.get('file_offset'))}</code></td>"
+        f"<td><code>{_esc(x.get('marker'))}</code></td>"
+        f"<td><code>{_esc(x.get('decoded_preview'))}</code></td></tr>"
+        for x in (iocs.get("xor_detections") or [])[:25]
+    )
+
+    xor_section = (
+        f"<h3>Single-Byte XOR Obfuscation Detections</h3>"
+        f"<table><thead><tr><th>Key</th><th>Section / Offset</th><th>Marker</th><th>Decoded Preview</th></tr></thead>"
+        f"<tbody>{xor_rows}</tbody></table>"
+        if xor_rows
+        else ""
+    )
+
+    unpack_section = ""
+    if isinstance(unpack_diff, dict):
+        new_apis = ", ".join(str(a) for a in (unpack_diff.get("newly_revealed_apis") or [])[:25]) or "None"
+        unpack_section = (
+            "<h2>8. Before vs. After Static Unpack Diff</h2>"
+            "<div class='card grid-custody'>"
+            f"<div><div class='kv-label'>Entropy Before -> After</div><div class='kv-val'><code>{_esc(unpack_diff.get('entropy_before'))} -> {_esc(unpack_diff.get('entropy_after'))} (delta {_esc(unpack_diff.get('entropy_delta'))})</code></div></div>"
+            f"<div><div class='kv-label'>Imported APIs Before -> After</div><div class='kv-val'><code>{_esc(unpack_diff.get('api_count_before'))} -> {_esc(unpack_diff.get('api_count_after'))}</code></div></div>"
+            f"<div><div class='kv-label'>Newly Revealed Critical/High Findings</div><div class='kv-val'><code>{len(unpack_diff.get('newly_revealed_findings') or [])}</code></div></div>"
+            f"<div style='grid-column:span 3;'><div class='kv-label'>Sample Newly Revealed APIs</div><div class='kv-val'><code>{_esc(new_apis)}</code></div></div>"
+            "</div>"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -139,7 +195,7 @@ def generate_corporate_html_report(
   .badge {{ display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }}
   .badge-critical, .badge-high {{ background: rgba(239,68,68,0.18); color: #FCA5A5; border: 1px solid var(--danger); }}
   .badge-medium {{ background: rgba(245,158,11,0.18); color: #FCD34D; border: 1px solid var(--warn); }}
-  .badge-low {{ background: rgba(204,255,0,0.14); color: var(--lime); border: 1px solid var(--lime); }}
+  .badge-low, .badge-info {{ background: rgba(204,255,0,0.14); color: var(--lime); border: 1px solid var(--lime); }}
   .bar-wrap {{ width: 90px; height: 8px; background: var(--elevated); display: inline-block; vertical-align: middle; margin-right: 8px; border-radius: 2px; overflow: hidden; }}
   .bar-fill {{ height: 100%; background: var(--lime); }}
   .split {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
@@ -155,7 +211,7 @@ def generate_corporate_html_report(
 <div class="container">
   <div class="header">
     <div>
-      <div class="brand">VEXA ENTERPRISE DIGITAL FORENSICS SUITE v4.0.0</div>
+      <div class="brand">VEXA ENTERPRISE DIGITAL FORENSIC HUB v4.2.0</div>
       <h1>Forensic Examination Report</h1>
     </div>
     <div class="muted">Generated: {_esc(acq_utc)}</div>
@@ -218,6 +274,18 @@ def generate_corporate_html_report(
       <ul>{mal_ind}</ul>
     </div>
   </div>
+
+  <h2>7. Why Flagged? Explainable Forensic Evidence</h2>
+  {finding_cards}
+
+  <h2>8. Suspicious Strings, IOCs &amp; Single-Byte XOR Detections</h2>
+  <table>
+    <thead><tr><th>Category</th><th>Offset</th><th>Rule</th><th>Extracted Value</th></tr></thead>
+    <tbody>{ioc_rows}</tbody>
+  </table>
+  {xor_section}
+
+  {unpack_section}
 </div>
 </body>
 </html>

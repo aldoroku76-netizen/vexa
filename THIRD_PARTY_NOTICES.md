@@ -11,6 +11,7 @@ or memory-forensics engine orchestrated from the external `bin/` directory.
 | **PE-bear (`PE-bear`, `SIG.txt`, `bearparser`)** | hasherezade | GPL-2.0 License | [https://github.com/hasherezade/pe-bear](https://github.com/hasherezade/pe-bear) |
 | **Capstone Disassembly Engine** (used by PE-bear) | Nguyen Anh Quynh / Capstone Contributors | BSD 3-Clause License | [https://github.com/capstone-engine/capstone](https://github.com/capstone-engine/capstone) |
 | **PE-sieve (`pe-sieve64`)** | hasherezade | BSD 2-Clause License | [https://github.com/hasherezade/pe-sieve](https://github.com/hasherezade/pe-sieve) |
+| **UPX (`upx.exe`)** | Markus Oberhumer, Laszlo Molnar & John Reiser | GPL-2.0 License | [https://github.com/upx/upx](https://github.com/upx/upx) |
 | **Lenis** (`lenis.min.js`, `lenis.css` vendored offline) | Darkroom Engineering | MIT License | [https://github.com/darkroomengineering/lenis](https://github.com/darkroomengineering/lenis) |
 
 ---
@@ -18,7 +19,7 @@ or memory-forensics engine orchestrated from the external `bin/` directory.
 ## Component Separation Notes
 
 - External binaries placed under `bin/` (`diec.exe`, `PE-bear.exe`, `SIG.txt`,
-  `pe-sieve64.exe`, and their upstream Qt/signature dependencies) are **NOT**
+  `pe-sieve64.exe`, `upx.exe`, and their upstream Qt/signature dependencies) are **NOT**
   compiled into `VEXA_Forensic_Suite.exe`.
 - Keeping `bin/` outside the PyInstaller executable preserves clean license
   separation (including GPL-2.0 for PE-bear alongside MIT/BSD components) and

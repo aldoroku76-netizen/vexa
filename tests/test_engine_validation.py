@@ -8,10 +8,13 @@ import pytest
 
 from vexa import __author__, __version__, get_external_bin_path, get_resource_path, resolve_external_tool
 from vexa.cli import main as cli_main
+from vexa.core.evidence_explainer import explain_forensic_findings
 from vexa.core.folder_scanner import has_mz_magic, scan_directory_parallel
 from vexa.core.mitre_mapper import map_to_mitre_attack
 from vexa.core.orchestrator import engine_status
 from vexa.core.report_exporter import generate_corporate_html_report
+from vexa.core.string_ioc_extractor import extract_strings_and_iocs, scan_single_byte_xor
+from vexa.core.unpacker_engine import carve_embedded_payloads
 from vexa.report_generator import generate_html_report
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
@@ -355,13 +358,93 @@ def test_resolve_external_tool_nested_and_launch_pebear_cwd(tmp_path, monkeypatc
     assert os.path.normcase(popen_calls[1][1]["cwd"]) == os.path.normcase(str(nested_pebear.parent))
 
     statuses = engine_status()
-    assert set(statuses.keys()) == {"diec", "pe-bear", "pe-sieve64"}
+    assert set(statuses.keys()) == {"diec", "pe-bear", "pe-sieve64", "upx"}
     assert statuses["pe-bear"]["available"] is True
     assert statuses["pe-bear"]["status"] == "READY"
 
 
+def test_explainable_evidence_behavioral_chains() -> None:
+    inj_hdr = {
+        "imported_apis": ["OpenProcess", "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread"],
+        "imported_api_count": 4,
+        "authenticode_valid": False,
+        "signature_status": "UNSIGNED",
+    }
+    inj_findings = explain_forensic_findings({"overall_entropy": 6.1}, inj_hdr, None, None, None, None)
+    assert any(f["id"] == "CHAIN-PROC-INJECTION" and f["severity"] == "CRITICAL" and f["mitre_id"] == "T1055" for f in inj_findings)
+
+    hol_hdr = {
+        "imported_apis": ["CreateProcessW", "NtUnmapViewOfSection", "WriteProcessMemory", "SetThreadContext", "ResumeThread"],
+        "imported_api_count": 5,
+    }
+    hol_findings = explain_forensic_findings({}, hol_hdr, None, None, None, None)
+    assert any(f["id"] == "CHAIN-PROC-HOLLOWING" and f["mitre_id"] == "T1055.012" for f in hol_findings)
+
+    ran_hdr = {"imported_apis": ["CryptEncrypt", "FindFirstFileW"], "imported_api_count": 2}
+    ran_iocs = {"categories": {"ransomware_tampering": [{"encoding": "ASCII", "offset": "0x100", "value": "vssadmin delete shadows"}]}}
+    ran_findings = explain_forensic_findings({}, ran_hdr, ran_iocs, None, None, None)
+    assert any(f["id"] == "CHAIN-RANSOMWARE" and f["mitre_id"] == "T1486" for f in ran_findings)
+
+    steal_hdr = {"imported_apis": ["CryptUnprotectData"], "imported_api_count": 1}
+    steal_iocs = {"categories": {"credential_stealer": [{"encoding": "ASCII", "offset": "0x200", "value": "\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data"}]}}
+    steal_findings = explain_forensic_findings({}, steal_hdr, steal_iocs, None, None, None)
+    assert any(f["id"] == "CHAIN-CRED-STEALER" and f["mitre_id"] == "T1555" for f in steal_findings)
+
+    pack_hdr = {"imported_apis": ["GetProcAddress", "LoadLibraryA"], "imported_api_count": 4, "authenticode_valid": False}
+    pack_findings = explain_forensic_findings({"overall_entropy": 7.7}, pack_hdr, None, None, None, None)
+    assert any(f["id"] == "CHAIN-PACKER-EVASION" and f["mitre_id"] == "T1027" and f["false_positive_context"] for f in pack_findings)
+
+
+def test_string_ioc_and_single_byte_xor_extractor(tmp_path) -> None:
+    pe_path = str(tmp_path / "ioc_xor_sample.exe")
+    b64_blob = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo="
+    xor_plain = b"http://xor-hidden-c2.example/stage2"
+    xor_encoded = bytes(b ^ 0x5A for b in xor_plain)
+    extra = (
+        b"https://discord.com/api/webhooks/99999999/secretToken\x00"
+        + "vssadmin delete shadows /all /quiet\x00".encode("utf-16-le")
+        + b"\x00"
+        + b64_blob.encode("ascii")
+        + b"\x00"
+        + xor_encoded
+    )
+    _build_synthetic_pe64(pe_path, dll_chars=0x8160, apis_by_dll=[("KERNEL32.dll", ["GetProcAddress"])], extra_rdata=extra)
+
+    res = extract_strings_and_iocs(pe_path)
+    cats = res["categories"]
+    assert any("vssadmin" in x["value"].lower() and x["encoding"] == "UTF-16LE" for x in cats["ransomware_tampering"])
+    assert any("discord.com/api/webhooks" in x["value"].lower() for x in cats["network_iocs"])
+    assert any(b64_blob[:30] in x["value"] for x in cats["encoded_payloads"])
+
+    xor_hits = scan_single_byte_xor(xor_encoded, base_offset=0x400, section_name=".rdata")
+    assert any(x["key_hex"] == "0x5A" and "http://" in x["marker"] for x in xor_hits)
+
+
+def test_carve_embedded_payloads_from_overlay(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    outer_pe = str(tmp_path / "dropper_outer.exe")
+    inner_pe = str(tmp_path / "inner_payload.exe")
+    _build_synthetic_pe64(outer_pe, dll_chars=0x8160, apis_by_dll=[("KERNEL32.dll", ["LoadLibraryA"])])
+    _build_synthetic_pe64(inner_pe, dll_chars=0x8160, apis_by_dll=[("KERNEL32.dll", ["VirtualAlloc"])])
+
+    inner_bytes = open(inner_pe, "rb").read()
+    zip_blob = b"PK\x03\x04\x14\x00\x00\x00\x00\x00demo.txt" + b"A" * 32 + b"PK\x05\x06" + b"\x00" * 18
+    with open(outer_pe, "ab") as fh:
+        fh.write(b"PADDING_OV")
+        fh.write(inner_bytes)
+        fh.write(zip_blob)
+
+    carved = carve_embedded_payloads(outer_pe, sha256_prefix="testcarve", write_files=True)
+    assert carved["ok"] is True
+    types = {c["type"] for c in carved["carved_payloads"]}
+    assert "EMBEDDED_PE" in types
+    assert "EMBEDDED_ZIP" in types
+    for c in carved["carved_payloads"]:
+        assert os.path.isfile(c["carved_path"])
+
+
 def test_cli_version_ui_assets_and_no_em_dash() -> None:
-    assert __version__ == "4.1.1"
+    assert __version__ == "4.2.0"
     assert __author__ == "Timotius"
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VEXA v4.1.1 // Enterprise Digital Forensics Hub</title>
+  <title>VEXA v4.2.0 // Enterprise Digital Forensics Hub</title>
   <link rel="stylesheet" href="vendor/lenis.css">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -15,7 +15,7 @@
         <div class="brand">
           <img src="../../../../assets/vexa_header_28.png" alt="VEXA" class="brand-logo" onerror="this.style.display='none'">
           <div>
-            <div class="brand-name">VEXA <span class="brand-version">v4.1.1</span></div>
+            <div class="brand-name">VEXA <span class="brand-version">v4.2.0</span></div>
             <div class="brand-subtitle">ENTERPRISE DIGITAL FORENSICS HUB</div>
           </div>
         </div>
@@ -84,6 +84,7 @@
               <button type="button" class="engine-pill mono" id="eng-pill-diec" data-engine="diec" title="Click to verify or locate diec.exe">DIE: CHECKING</button>
               <button type="button" class="engine-pill mono" id="eng-pill-pe-bear" data-engine="pe-bear" title="Click to verify or locate PE-bear.exe">PE-BEAR: CHECKING</button>
               <button type="button" class="engine-pill mono" id="eng-pill-pe-sieve64" data-engine="pe-sieve64" title="Click to verify or locate pe-sieve64.exe">PE-SIEVE: CHECKING</button>
+              <button type="button" class="engine-pill mono" id="eng-pill-upx" data-engine="upx" title="Click to verify or locate upx.exe">UPX: CHECKING</button>
             </div>
             <button type="button" id="btn-cancel-scan" class="btn btn-danger-sm" hidden>CANCEL SCAN</button>
             <span id="status-pct" class="mono status-pct">0%</span>
@@ -102,12 +103,25 @@
       <button type="button" class="tab" data-tab="sys">[04] TOKEN &amp; REG</button>
       <button type="button" class="tab" data-tab="matrix">[05] DRM VS THREAT MATRIX</button>
       <button type="button" class="tab" data-tab="folder">[06] DIRECTORY TRIAGE</button>
+      <button type="button" class="tab" data-tab="strings">[07] STRINGS &amp; IOCS</button>
+      <button type="button" class="tab" data-tab="unpacker">[08] UNPACK &amp; CARVER</button>
     </nav>
 
     <!-- Main Content Viewport -->
     <main class="workspace">
       <!-- [00] EXECUTIVE OVERVIEW -->
       <section class="panel is-active" id="panel-overview">
+        <!-- Contextual Unpack & Re-Audit Action Banner -->
+        <div class="action-banner" id="unpack-banner" hidden>
+          <div class="action-banner-text">
+            <span class="badge badge-medium">PACKED / OVERLAY DETECTED</span>
+            <span id="unpack-banner-msg">Binary shows high entropy, UPX packing, or embedded overlay payloads. Unpack and re-audit to inspect hidden code.</span>
+          </div>
+          <div class="btn-group">
+            <button type="button" id="btn-banner-unpack" class="btn btn-primary btn-sm">UNPACK &amp; RE-AUDIT</button>
+            <button type="button" id="btn-banner-carve" class="btn btn-secondary btn-sm">OPEN UNPACKER [08]</button>
+          </div>
+        </div>
         <div class="overview-grid">
           <!-- Verdict & Score Gauge Card -->
           <div class="card verdict-card" id="verdict-card">
@@ -190,6 +204,14 @@
                   <text class="iso-label" x="395" y="172" text-anchor="middle">PE-bear</text>
                   <text class="iso-sublabel" x="395" y="185" text-anchor="middle">SIG.txt / Launch</text>
                 </g>
+                <line x1="305" y1="274" x2="342" y2="254" stroke="#CCFF00" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#flow-arrow)"/>
+                <g class="iso-unpacker" id="iso-unpacker-node" tabindex="0" role="button" aria-label="Open Safe Unpacker and Re-Audit Loop">
+                  <polygon class="iso-unpacker-top" points="395,222 462,248 395,274 328,248"></polygon>
+                  <polygon class="iso-left" points="328,248 395,274 395,286 328,260"></polygon>
+                  <polygon class="iso-right" points="462,248 395,274 395,286 462,260"></polygon>
+                  <text class="iso-label" x="395" y="246" text-anchor="middle">Unpack/Carve</text>
+                  <text class="iso-sublabel-lime" x="395" y="259" text-anchor="middle">Re-Audit Loop</text>
+                </g>
               </svg>
               <div class="anatomy-detail" id="anatomy-detail">
                 <div class="anatomy-status-badge" id="anatomy-status">IDLE</div>
@@ -238,6 +260,20 @@
               <span>Imphash</span>
               <code id="custody-imphash" class="mono">-</code>
             </div>
+          </div>
+        </div>
+
+        <!-- Explainable Evidence Cards -->
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Explainable Forensics &amp; Behavioral Chains</div>
+              <h2 class="card-title">Why Flagged? Concrete Evidence Breakdown</h2>
+            </div>
+            <span id="evidence-count-pill" class="pill mono">0 findings</span>
+          </div>
+          <div id="why-flagged-list" class="evidence-accordion" data-lenis-prevent>
+            <div class="empty-cell">Run an audit to view proof-backed behavioral API chains, matched offsets, and false-positive context.</div>
           </div>
         </div>
 
@@ -392,6 +428,170 @@
           </table>
         </div>
       </section>
+
+      <!-- [07] STRINGS & IOCS -->
+      <section class="panel" id="panel-strings">
+        <div class="panel-toolbar">
+          <div id="strings-banner" class="banner-text mono">Zero-copy mmap ASCII/UTF-16LE IOC extraction &amp; single-byte XOR scanner</div>
+          <div class="btn-group">
+            <select id="ioc-cat-filter" class="select-input">
+              <option value="all">All Categories</option>
+              <option value="ransomware_tampering">Ransomware / Recovery Tamper</option>
+              <option value="network_iocs">Network / Exfil IOCs</option>
+              <option value="credential_stealer">Credential / Stealer Targets</option>
+              <option value="encoded_payloads">Encoded / Base64 Payloads</option>
+            </select>
+            <input type="text" id="ioc-search-input" class="text-input mono" placeholder="Filter IOCs or offsets">
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Extracted IOCs</div>
+              <h2 class="card-title">Categorized Suspicious Strings</h2>
+            </div>
+            <span id="ioc-count-pill" class="pill mono">0 IOCs</span>
+          </div>
+          <div class="table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Encoding / Offset</th>
+                  <th>Rule</th>
+                  <th>Extracted String</th>
+                </tr>
+              </thead>
+              <tbody id="ioc-table-body">
+                <tr><td colspan="4" class="empty-cell">Run audit to extract categorized static strings and offsets.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">High-Entropy Obfuscation</div>
+              <h2 class="card-title">Single-Byte XOR Key Scan (0x01..0xFF)</h2>
+            </div>
+            <span id="xor-count-pill" class="pill mono">0 XOR hits</span>
+          </div>
+          <div class="table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>XOR Key</th>
+                  <th>Section</th>
+                  <th>File Offset</th>
+                  <th>Matched Marker</th>
+                  <th>Decoded ASCII Preview</th>
+                </tr>
+              </thead>
+              <tbody id="xor-table-body">
+                <tr><td colspan="5" class="empty-cell">No single-byte XOR obfuscated markers detected.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- [08] UNPACK & CARVER -->
+      <section class="panel" id="panel-unpacker">
+        <div class="panel-toolbar">
+          <div id="unpack-status-banner" class="banner-text mono">Quarantine Workspace: ./forensic_dumps/unpacked/&lt;sha256&gt;/ (non-executable .bin isolation)</div>
+          <div class="btn-group">
+            <button type="button" id="btn-upx-unpack" class="btn btn-primary btn-sm">UNPACK UPX &amp; RE-AUDIT</button>
+            <button type="button" id="btn-carve-payloads" class="btn btn-secondary btn-sm">CARVE OVERLAY &amp; .RSRC</button>
+            <button type="button" id="btn-dyn-unpack" class="btn btn-secondary btn-sm">DYNAMIC UNPACK (PE-SIEVE)</button>
+          </div>
+        </div>
+
+        <!-- Before vs. After Unpack Diff -->
+        <div class="card" id="unpack-diff-card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Static Unpack Telemetry Diff</div>
+              <h2 class="card-title">Before vs. After Unpack Comparison</h2>
+            </div>
+            <span id="unpack-path-pill" class="pill mono">Awaiting unpack operation</span>
+          </div>
+          <div class="diff-grid">
+            <div class="kv-box">
+              <span>Entropy Drop (Before -> After)</span>
+              <code id="diff-entropy" class="mono">-</code>
+            </div>
+            <div class="kv-box">
+              <span>Imported APIs (Before -> After)</span>
+              <code id="diff-apis-count" class="mono">-</code>
+            </div>
+            <div class="kv-box">
+              <span>New Critical/High Findings</span>
+              <code id="diff-findings-count" class="mono">-</code>
+            </div>
+          </div>
+          <div class="diff-actions-row">
+            <button type="button" id="btn-inspect-unpacked" class="btn btn-primary btn-sm" disabled>Inspect Unpacked Binary in VEXA</button>
+            <button type="button" id="btn-pebear-unpacked" class="btn btn-secondary btn-sm" disabled>Open Unpacked in PE-bear</button>
+          </div>
+          <pre id="diff-details-pre" class="mono json-viewer" data-lenis-prevent>Run UNPACK UPX &amp; RE-AUDIT on a UPX-packed PE to compare Before/After entropy drops, revealed IAT APIs, and hidden IOCs.</pre>
+        </div>
+
+        <!-- Static Payload Carver Table -->
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Zero-Execution Overlay &amp; Resource Carving</div>
+              <h2 class="card-title">Carved Embedded Payloads (PE / ZIP / Script)</h2>
+            </div>
+            <span id="carve-count-pill" class="pill mono">0 carved</span>
+          </div>
+          <div class="table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Type</th>
+                  <th>Region</th>
+                  <th>Offset</th>
+                  <th>Size (Bytes)</th>
+                  <th>Quarantine File</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="carve-table-body">
+                <tr><td colspan="6" class="empty-cell">Click CARVE OVERLAY &amp; .RSRC to scan for hidden embedded executables, archives, or scripts.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Dynamic PE-sieve Dump Table -->
+        <div class="card">
+          <div class="card-head-compact">
+            <div>
+              <div class="eyebrow">Dynamic Runtime Reconstruction (PE-sieve /dmode 3 /imp 3)</div>
+              <h2 class="card-title">In-Memory Unpacked Payloads</h2>
+            </div>
+            <span id="dyn-count-pill" class="pill mono">0 dumped</span>
+          </div>
+          <div class="table-scroll" data-lenis-prevent>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Dumped Module</th>
+                  <th>Size (Bytes)</th>
+                  <th>SHA-256</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="dyn-table-body">
+                <tr><td colspan="4" class="empty-cell">Attach a live PID via PICK PROC and click DYNAMIC UNPACK (PE-SIEVE) inside a VM/Sandbox.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -428,7 +628,7 @@
     <div class="modal tutorial-modal" role="dialog" aria-modal="true" aria-labelledby="tutorial-modal-title">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">VEXA v4.1.1 Fast Tutorial</div>
+          <div class="eyebrow">VEXA v4.2.0 Fast Tutorial</div>
           <h2 id="tutorial-modal-title" class="card-title">Operator Quick Onboarding</h2>
         </div>
         <button type="button" id="btn-close-tutorial" class="btn btn-secondary btn-sm">Close</button>
@@ -580,6 +780,12 @@
               <td><button type="button" class="ext-link" data-url="https://github.com/hasherezade/pe-sieve">github.com/hasherezade/pe-sieve</button></td>
             </tr>
             <tr>
+              <td>UPX (<code>upx.exe</code>)</td>
+              <td>Markus Oberhumer, Laszlo Molnar &amp; John Reiser</td>
+              <td><span class="badge badge-medium">GPL-2.0</span></td>
+              <td><button type="button" class="ext-link" data-url="https://github.com/upx/upx">github.com/upx/upx</button></td>
+            </tr>
+            <tr>
               <td>Lenis Smooth Scroll (vendored)</td>
               <td>Darkroom Engineering</td>
               <td><span class="badge badge-low">MIT</span></td>
@@ -615,6 +821,29 @@
       <div class="modal-foot">
         <button type="button" id="btn-engine-release" class="btn btn-secondary btn-sm">Open Official GitHub Release</button>
         <button type="button" id="btn-engine-locate" class="btn btn-primary btn-sm">Locate Executable...</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dynamic Unpack VM/Sandbox Safety Confirmation Modal -->
+  <div class="modal-backdrop" id="vm-confirm-modal" hidden data-lenis-prevent>
+    <div class="modal engine-modal" role="dialog" aria-modal="true" aria-labelledby="vm-confirm-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">Dynamic Memory Unpacking Safety Gate</div>
+          <h2 id="vm-confirm-title" class="card-title">VM / Sandbox Execution Confirmation</h2>
+        </div>
+        <button type="button" id="btn-vm-confirm-close" class="btn btn-secondary btn-sm">Cancel</button>
+      </div>
+      <div class="modal-body" data-lenis-prevent>
+        <div class="notice-box" style="border-left-color: var(--accent-warn);">
+          <strong>FOR VM / SANDBOX USE ONLY:</strong> Dynamic unpacking dumps and reconstructs active in-memory modules from the attached running process (<code>pe-sieve64.exe /dmode 3 /imp 3</code>) into <code>./forensic_dumps/unpacked/</code>. Never execute untrusted malware directly on a production host OS.
+        </div>
+        <p class="tut-copy">Confirm that you are inspecting an isolated sandbox or authorized process PID <code id="vm-confirm-pid">-</code> before proceeding.</p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btn-vm-confirm-cancel" class="btn btn-secondary btn-sm">Abort</button>
+        <button type="button" id="btn-vm-confirm-run" class="btn btn-primary btn-sm">Confirm &amp; Run PE-sieve Dump</button>
       </div>
     </div>
   </div>

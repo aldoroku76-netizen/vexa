@@ -51,7 +51,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("[ERROR] Headless --cli mode requires --pe <PATH> or --folder <DIR>.", file=sys.stderr)
         return 2
 
+    from vexa.core.evidence_explainer import explain_forensic_findings
     from vexa.core.mitre_mapper import map_to_mitre_attack
+    from vexa.core.string_ioc_extractor import extract_strings_and_iocs
     from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
     single_report: Optional[Dict[str, Any]] = None
@@ -92,6 +94,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pesieve_res if args.pid else None,
             sys_res,
         )
+        iocs_res = extract_strings_and_iocs(args.pe, sections=static_res.get("sections"))
+        findings_res = explain_forensic_findings(
+            static_res,
+            hdr_res,
+            iocs_res,
+            pesieve_res if args.pid else None,
+            sys_res,
+            None,
+        )
         single_report = {
             "static": static_res,
             "headers": hdr_res,
@@ -99,6 +110,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "system_audit": sys_res,
             "drm_vs_malware": matrix_res,
             "mitre_attack": mitre_res,
+            "string_iocs": iocs_res,
+            "evidence_findings": findings_res,
         }
 
     if args.folder:
