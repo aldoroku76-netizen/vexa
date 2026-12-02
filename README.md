@@ -1,5 +1,12 @@
 # VEXA Forensic Suite (`v4.0.0`)
-
+<p align="center">
+  <img src="assets/vexa_logo.svg" alt="VEXA Forensic Suite Logo" width="136" height="136" />
+</p>
+<h1 align="center">VEXA // Enterprise PE, DRM &amp; X-Memory Forensic Hub</h1>
+<p align="center">
+  <strong>Independent Digital Forensics Orchestration Hub by Timotius</strong><br/>
+  Unifying <code>Detect-It-Easy (diec)</code>, <code>PE-bear (SIG.txt / Capstone)</code>, and <code>PE-sieve (pe-sieve64)</code>
+</p>
 Enterprise Windows PE, DRM virtualization, and live in-memory digital forensics suite combining **Detect-It-Easy (`diec`)**, **PE-bear (`PE-bear` / `SIG.txt` / Capstone)**, and **PE-sieve (`pe-sieve64`)** with zero-copy `mmap` stratified Shannon entropy, proof-gated VUNE auditing, **MITRE ATT&CK** mapping, **Chain-of-Custody** evidence hashing, and a native **Windows WebView2 (`pywebview`)** workstation UI.
 
 - **Repository**: [https://github.com/aldoroku76-netizen/vexa](https://github.com/aldoroku76-netizen/vexa)
