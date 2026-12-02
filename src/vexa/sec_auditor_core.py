@@ -54,7 +54,22 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _resolve_engine_path(candidates: Sequence[str]) -> str:
-    """Resolve the first existing external engine executable (exe sibling -> repo root -> _MEIPASS)."""
+    """Resolve the first existing external engine executable via orchestrator or exe -> repo -> _MEIPASS."""
+    from vexa.core.orchestrator import resolve_engine
+
+    if candidates == DIEC_CANDIDATES:
+        hit = resolve_engine("diec")
+        if hit:
+            return hit
+    elif candidates == PESIEVE_CANDIDATES:
+        hit = resolve_engine("pe-sieve64")
+        if hit:
+            return hit
+    elif candidates == PEBEAR_CANDIDATES:
+        hit = resolve_engine("pe-bear")
+        if hit:
+            return hit
+
     resolved = [get_external_bin_path(rel) for rel in candidates]
     for path in resolved:
         if os.path.isfile(path):
@@ -1723,12 +1738,18 @@ class BinarySecurityAuditor:
             "recommended_next_steps": next_steps,
         }
 
-    def launch_pebear(self) -> bool:
-        pebear_exe = _resolve_engine_path(PEBEAR_CANDIDATES)
-        if os.path.isfile(pebear_exe):
-            subprocess.Popen([pebear_exe, self.target_pe_path], cwd=os.path.dirname(pebear_exe))
-            return True
-        return False
+    def launch_pebear(self_or_target: Any = None, target_path: Optional[str] = None) -> bool:
+        """Launch external PE-bear.exe against loaded/given PE or standalone with cwd=os.path.dirname(pebear)."""
+        from vexa.core.orchestrator import launch_pebear_process
+
+        resolved_target: Optional[str] = target_path
+        if resolved_target is None:
+            if isinstance(self_or_target, BinarySecurityAuditor):
+                resolved_target = self_or_target.target_pe_path
+            elif isinstance(self_or_target, str):
+                resolved_target = self_or_target
+        res = launch_pebear_process(resolved_target)
+        return bool(res.get("ok"))
 
     @staticmethod
     def _stream_digest(file_path: str, algo: str) -> str:

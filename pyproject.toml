@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vexa-forensic-suite"
-version = "4.1.0"
+version = "4.1.1"
 description = "Enterprise Windows PE, DRM virtualization, and in-memory forensic hub."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -2,9 +2,9 @@
 
 from typing import Any
 
-from vexa.utils.paths import get_external_bin_path, get_resource_path
+from vexa.utils.paths import get_external_bin_path, get_resource_path, resolve_external_tool
 
-__version__ = "4.1.0"
+__version__ = "4.1.1"
 __author__ = "Timotius"
 
 __all__ = [
@@ -14,6 +14,7 @@ __all__ = [
     "InvalidPEFormatError",
     "get_resource_path",
     "get_external_bin_path",
+    "resolve_external_tool",
 ]
 
 

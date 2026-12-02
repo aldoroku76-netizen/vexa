@@ -1,11 +1,78 @@
-"""Internal resource and external binary path resolution for VEXA Forensic Hub."""
+"""Internal resource, user preference, and external binary path resolution for VEXA Forensic Hub."""
 
+import json
 import os
 import sys
+from typing import Any, Dict, List, Optional, Sequence
 
 
 def _repo_root() -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+
+
+def _exe_dir() -> str:
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+def get_prefs_path() -> str:
+    """Resolve portable vexa_prefs.json when frozen and writable, else %LOCALAPPDATA%\\VEXA\\prefs.json."""
+    if getattr(sys, "frozen", False):
+        exe_d = _exe_dir()
+        portable_path = os.path.join(exe_d, "vexa_prefs.json")
+        if os.path.isfile(portable_path):
+            return portable_path
+        try:
+            probe = os.path.join(exe_d, ".vexa_write_probe")
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write("1")
+            os.remove(probe)
+            return portable_path
+        except OSError:
+            pass
+
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "VEXA", "prefs.json")
+
+
+def load_user_prefs() -> Dict[str, Any]:
+    """Load persisted UI and external-tool override preferences."""
+    defaults: Dict[str, Any] = {"hide_fast_tutorial": False, "tool_paths": {}}
+    path = get_prefs_path()
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                defaults.update(raw)
+                if not isinstance(defaults.get("tool_paths"), dict):
+                    defaults["tool_paths"] = {}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return defaults
+
+
+def save_user_prefs(updates: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Merge and persist user preferences safely."""
+    merged = load_user_prefs()
+    if isinstance(updates, dict):
+        if "hide_fast_tutorial" in updates:
+            merged["hide_fast_tutorial"] = bool(updates["hide_fast_tutorial"])
+        if isinstance(updates.get("tool_paths"), dict):
+            tp = dict(merged.get("tool_paths") or {})
+            for k, v in updates["tool_paths"].items():
+                if v:
+                    tp[str(k)] = str(v)
+                else:
+                    tp.pop(str(k), None)
+            merged["tool_paths"] = tp
+    path = get_prefs_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(merged, fh, indent=2)
+        return {"ok": True, "path": path, "prefs": merged}
+    except OSError as exc:
+        return {"ok": False, "message": str(exc), "prefs": merged}
 
 
 def get_resource_path(relative_path: str) -> str:
@@ -25,11 +92,9 @@ def get_resource_path(relative_path: str) -> str:
 
 def get_external_bin_path(relative_path: str) -> str:
     """Resolve external bin/ engines in order: exe sibling -> repo root -> _MEIPASS."""
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-    repo_dir = _repo_root()
     candidates = [
-        os.path.join(exe_dir, relative_path),
-        os.path.join(repo_dir, relative_path),
+        os.path.join(_exe_dir(), relative_path),
+        os.path.join(_repo_root(), relative_path),
     ]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -41,3 +106,77 @@ def get_external_bin_path(relative_path: str) -> str:
 
     is_frozen = bool(getattr(sys, "frozen", False))
     return candidates[0] if is_frozen else candidates[1]
+
+
+def _walk_find_exe(root_dir: str, target_lower: str) -> Optional[str]:
+    if not os.path.isdir(root_dir):
+        return None
+    for cur_dir, _dirnames, filenames in os.walk(root_dir):
+        for fname in filenames:
+            if fname.lower() == target_lower:
+                full_p = os.path.join(cur_dir, fname)
+                if os.path.isfile(full_p):
+                    return os.path.abspath(full_p)
+    return None
+
+
+def resolve_external_tool(
+    tool_folder: str,
+    exe_name: str,
+    alt_folders: Sequence[str] = (),
+    pref_key: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Resolve an external reverse-engineering executable in priority order:
+      1. Next to running executable (<exe_dir>/bin/<tool_folder>/<exe_name>)
+      2. Repo root (<repo_root>/bin/<tool_folder>/<exe_name>)
+      3. PyInstaller _MEIPASS (<_MEIPASS>/bin/<tool_folder>/<exe_name>)
+      4. Recursive glob fallback inside bin/<tool_folder>/**/ and bin/**/
+      5. User-configured override path saved in vexa_prefs.json / prefs.json
+    """
+    folders: List[str] = []
+    for f in (tool_folder, *alt_folders):
+        if f is not None and f not in folders:
+            folders.append(f)
+
+    roots: List[str] = [_exe_dir(), _repo_root()]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass and meipass not in roots:
+        roots.append(meipass)
+
+    # Deduplicate roots case-insensitively while preserving search priority
+    seen_roots: List[str] = []
+    norm_seen = set()
+    for r in roots:
+        nr = os.path.normcase(os.path.abspath(r))
+        if nr not in norm_seen:
+            norm_seen.add(nr)
+            seen_roots.append(os.path.abspath(r))
+
+    target_lower = exe_name.lower()
+    # 1-4: Search each root strictly in priority order (exe -> repo -> _MEIPASS):
+    # direct folder matches first, then recursive nested-folder fallback within that root.
+    for root in seen_roots:
+        for folder in folders:
+            rel = os.path.join("bin", folder, exe_name) if folder else os.path.join("bin", exe_name)
+            cand = os.path.join(root, rel)
+            if os.path.isfile(cand):
+                return os.path.abspath(cand)
+        for folder in folders:
+            if folder:
+                hit = _walk_find_exe(os.path.join(root, "bin", folder), target_lower)
+                if hit:
+                    return hit
+        hit_bin = _walk_find_exe(os.path.join(root, "bin"), target_lower)
+        if hit_bin:
+            return hit_bin
+
+    # 5: User-configured override saved in preferences
+    prefs = load_user_prefs()
+    tool_paths = prefs.get("tool_paths") or {}
+    key = pref_key or tool_folder
+    override = tool_paths.get(key) or tool_paths.get(tool_folder) or tool_paths.get(exe_name)
+    if isinstance(override, str) and override.strip() and os.path.isfile(override.strip()):
+        return os.path.abspath(override.strip())
+
+    return None

@@ -28,6 +28,8 @@
     report: null,
     folderReport: null,
     processes: [],
+    engines: {},
+    activeEngineKey: null,
     selectedLayer: 1,
     tutorialStep: 1,
   };
@@ -134,7 +136,6 @@
 
     $("btn-copy-sha256").disabled = !s.sha256;
     $("btn-export-menu").disabled = false;
-    $("btn-open-pebear").disabled = !s.file_path;
 
     const score = Number(drm.malware_risk_score || 0);
     const drmScore = Number(drm.drm_confidence_score || 0);
@@ -357,7 +358,56 @@
     });
   }
 
+  // External Engine Status Strip & PE-bear Launcher
+  function renderEngines(engines) {
+    appState.engines = engines || {};
+    ["diec", "pe-bear", "pe-sieve64"].forEach((key) => {
+      const pill = $(`eng-pill-${key}`);
+      const info = appState.engines[key];
+      if (!pill || !info) return;
+      pill.textContent = `${info.short_label}: ${info.status}`;
+      pill.classList.toggle("is-ready", Boolean(info.available));
+      pill.classList.toggle("is-missing", !info.available);
+      pill.title = info.available ? `Ready: ${info.path}` : `Missing ${info.exe_name} - click to locate or download`;
+    });
+    if (appState.activeEngineKey && !$("engine-modal").hidden) {
+      openEngineModal(appState.activeEngineKey);
+    }
+  }
+
+  function openEngineModal(engineKey) {
+    const info = (appState.engines || {})[engineKey];
+    if (!info) return;
+    appState.activeEngineKey = engineKey;
+    $("engine-modal-title").textContent = `${info.display_name} (${info.exe_name})`;
+    $("engine-modal-status").textContent = info.available ? "READY" : "MISSING (Setup Required)";
+    $("engine-modal-author").textContent = `${info.author} (${info.license})`;
+    $("engine-modal-path").textContent = info.path || `Not found inside bin/ (expected ${info.exe_name})`;
+    $("engine-modal").hidden = false;
+  }
+
+  function closeEngineModal() {
+    $("engine-modal").hidden = true;
+    appState.activeEngineKey = null;
+  }
+
+  async function launchPebear() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const res = await window.pywebview.api.open_pebear($("target-input").value);
+    if (res && res.ok) {
+      showToast(res.mode === "target" ? "Launched PE-bear with loaded target" : "Launched PE-bear (standalone)");
+    } else if (res && res.missing) {
+      const updated = await window.pywebview.api.get_engine_status();
+      renderEngines(updated);
+      openEngineModal("pe-bear");
+      showToast(res.message || "PE-bear.exe not found");
+    } else if (res && res.message) {
+      showToast(res.message);
+    }
+  }
+
   // Callbacks pushed by Python bridge
+  window.vexaOnEnginesUpdated = renderEngines;
   window.vexaOnProgress = (ev) => {
     $("status-message").textContent = ev.message || "";
     $("status-pct").textContent = `${Math.round(ev.percent || 0)}%`;
@@ -482,6 +532,7 @@
         $("proc-modal").hidden = true;
         $("tutorial-modal").hidden = true;
         $("credits-modal").hidden = true;
+        closeEngineModal();
       }
     });
 
@@ -491,9 +542,38 @@
       showToast(res.ok ? "SHA-256 copied to clipboard" : res.message || "Copy failed");
     });
 
-    $("btn-open-pebear").addEventListener("click", async () => {
-      const res = await window.pywebview.api.open_pebear($("target-input").value);
-      if (!res.ok && res.message) showToast(res.message);
+    $("btn-topbar-pebear").addEventListener("click", launchPebear);
+    $("btn-open-pebear").addEventListener("click", launchPebear);
+    const isoPebear = $("iso-pebear-launch");
+    if (isoPebear) {
+      isoPebear.addEventListener("click", launchPebear);
+      isoPebear.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") launchPebear();
+      });
+    }
+    document.querySelectorAll(".iso-pebear-trigger").forEach((el) => {
+      el.addEventListener("click", launchPebear);
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") launchPebear();
+      });
+    });
+
+    document.querySelectorAll(".engine-pill").forEach((pill) => {
+      pill.addEventListener("click", () => openEngineModal(pill.dataset.engine));
+    });
+    $("btn-close-engine").addEventListener("click", closeEngineModal);
+    $("btn-engine-locate").addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !appState.activeEngineKey) return;
+      const res = await window.pywebview.api.locate_engine_executable(appState.activeEngineKey);
+      if (res && res.engines) renderEngines(res.engines);
+      if (res && res.ok) showToast(`Saved ${appState.activeEngineKey} path`);
+      else if (res && !res.cancelled && res.message) showToast(res.message);
+    });
+    $("btn-engine-release").addEventListener("click", async () => {
+      const info = (appState.engines || {})[appState.activeEngineKey];
+      if (info && info.release_url && window.pywebview && window.pywebview.api) {
+        await window.pywebview.api.open_external_url(info.release_url);
+      }
     });
 
     const drop = $("export-dropdown");
@@ -534,6 +614,9 @@
         $("custody-case").value = st.custody.case_id || "";
         $("custody-examiner").value = st.custody.examiner || "";
         $("custody-utc").value = st.custody.acquisition_utc || "";
+      }
+      if (st && st.engines) {
+        renderEngines(st.engines);
       }
       const prefs = (st && st.prefs) || {};
       $("chk-hide-tutorial").checked = Boolean(prefs.hide_fast_tutorial);

@@ -103,6 +103,13 @@ def _decode_flags(value: int, table: Sequence[Tuple[int, str]]) -> List[str]:
 
 
 def _resolve_sig_path() -> Optional[str]:
+    from vexa.core.orchestrator import resolve_engine
+
+    pebear_exe = resolve_engine("pe-bear")
+    if pebear_exe:
+        sig_beside_exe = os.path.join(os.path.dirname(pebear_exe), "SIG.txt")
+        if os.path.isfile(sig_beside_exe):
+            return sig_beside_exe
     for rel in PEBEAR_SIG_CANDIDATES:
         candidate = get_external_bin_path(rel)
         if os.path.isfile(candidate):

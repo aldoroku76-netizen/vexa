@@ -41,6 +41,7 @@ a = Analysis(
         'vexa.core',
         'vexa.core.folder_scanner',
         'vexa.core.mitre_mapper',
+        'vexa.core.orchestrator',
         'vexa.core.report_exporter',
         'vexa.ui',
         'vexa.ui.web_bridge',

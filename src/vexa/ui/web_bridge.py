@@ -1,15 +1,15 @@
-"""Native Windows WebView2 bridge for VEXA v4.1.0 Enterprise Digital Forensics Hub."""
+"""Native Windows WebView2 bridge for VEXA v4.1.1 Enterprise Digital Forensics Hub."""
 
 import json
 import os
 from pathlib import Path
-import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import webbrowser
 
-from vexa.utils.paths import get_resource_path
+from vexa.core.orchestrator import ENGINE_SPECS, engine_status, launch_pebear_process
+from vexa.utils.paths import get_resource_path, load_user_prefs, save_user_prefs
 from vexa.win_integration import apply_hwnd_icon_and_dark_titlebar, init_windows_app_id
 
 _CORE_LOCK = threading.Lock()
@@ -43,26 +43,6 @@ def _default_custody() -> Dict[str, str]:
         "examiner": os.environ.get("USERNAME") or "DFIR Examiner",
         "acquisition_utc": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
-
-
-def _prefs_file_path() -> str:
-    """Resolve portable vexa_prefs.json when frozen and writable, else %LOCALAPPDATA%\\VEXA\\prefs.json."""
-    if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-        portable_path = os.path.join(exe_dir, "vexa_prefs.json")
-        if os.path.isfile(portable_path):
-            return portable_path
-        try:
-            probe = os.path.join(exe_dir, ".vexa_write_probe")
-            with open(probe, "w", encoding="utf-8") as fh:
-                fh.write("1")
-            os.remove(probe)
-            return portable_path
-        except OSError:
-            pass
-
-    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(local_app, "VEXA", "prefs.json")
 
 
 class VexaWebApi:
@@ -102,31 +82,39 @@ class VexaWebApi:
         )
 
     def get_preferences(self) -> Dict[str, Any]:
-        defaults: Dict[str, Any] = {"hide_fast_tutorial": False}
-        path = _prefs_file_path()
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    raw = json.load(fh)
-                if isinstance(raw, dict):
-                    defaults.update(raw)
-            except (OSError, json.JSONDecodeError):
-                pass
-        return defaults
+        return load_user_prefs()
 
     def save_preferences(self, prefs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        merged = self.get_preferences()
-        if isinstance(prefs, dict):
-            if "hide_fast_tutorial" in prefs:
-                merged["hide_fast_tutorial"] = bool(prefs["hide_fast_tutorial"])
-        path = _prefs_file_path()
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(merged, fh, indent=2)
-            return {"ok": True, "path": path, "prefs": merged}
-        except OSError as exc:
-            return {"ok": False, "message": str(exc), "prefs": merged}
+        return save_user_prefs(prefs)
+
+    def get_engine_status(self) -> Dict[str, Any]:
+        return engine_status()
+
+    def locate_engine_executable(self, engine_key: str) -> Dict[str, Any]:
+        if engine_key not in ENGINE_SPECS:
+            return {"ok": False, "message": f"Unknown engine key: {engine_key}"}
+        if self._window is None:
+            return {"ok": False, "message": "Window not ready"}
+
+        import webview
+
+        spec = ENGINE_SPECS[engine_key]
+        result = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=False,
+            file_types=(f"{spec['display_name']} ({spec['exe_name']};*.exe)", "All Files (*.*)"),
+        )
+        if not result:
+            return {"ok": False, "cancelled": True, "engines": engine_status()}
+
+        chosen = str(result[0])
+        if not os.path.isfile(chosen):
+            return {"ok": False, "message": f"Selected executable not found: {chosen}", "engines": engine_status()}
+
+        save_user_prefs({"tool_paths": {engine_key: os.path.abspath(chosen)}})
+        updated = engine_status()
+        self._emit_js("vexaOnEnginesUpdated", updated)
+        return {"ok": True, "path": os.path.abspath(chosen), "engines": updated}
 
     def open_external_url(self, url: str) -> Dict[str, Any]:
         clean = (url or "").strip()
@@ -140,10 +128,11 @@ class VexaWebApi:
 
     def get_initial_state(self) -> Dict[str, Any]:
         return {
-            "version": "4.1.0",
+            "version": "4.1.1",
             "author": "Timotius",
             "custody": self.custody,
             "prefs": self.get_preferences(),
+            "engines": engine_status(),
             "has_report": bool(self.current_report),
             "has_folder_report": bool(self.current_folder_report),
         }
@@ -199,18 +188,10 @@ class VexaWebApi:
             return {"ok": False, "message": str(exc)}
         return {"ok": False, "message": "Clipboard unavailable"}
 
-    def open_pebear(self, pe_path: str) -> Dict[str, Any]:
+    def open_pebear(self, pe_path: str = "") -> Dict[str, Any]:
+        """Launch external PE-bear.exe with target PE if loaded, or standalone in standby mode."""
         clean = (pe_path or "").strip()
-        if not clean or not os.path.isfile(clean):
-            return {"ok": False, "message": "Select a valid PE file first."}
-        auditor_cls, invalid_pe_err, _, _, _ = _get_core()
-        try:
-            launched = auditor_cls.get_cached(clean).launch_pebear()
-            if launched:
-                return {"ok": True}
-            return {"ok": False, "message": "PE-bear.exe not found inside external bin/ directory."}
-        except invalid_pe_err as exc:
-            return {"ok": False, "message": str(exc)}
+        return launch_pebear_process(clean if (clean and os.path.isfile(clean)) else None)
 
     def cancel_scan(self) -> Dict[str, Any]:
         with self._busy_lock:
@@ -470,7 +451,7 @@ class VexaWebApi:
 
 
 def launch_webview_gui() -> None:
-    """Launch the VEXA v4.1.0 WebView2 Enterprise Digital Forensics Hub."""
+    """Launch the VEXA v4.1.1 WebView2 Enterprise Digital Forensics Hub."""
     import webview
     from webview.dom import DOMEventHandler
 
@@ -481,11 +462,11 @@ def launch_webview_gui() -> None:
     ico_path = get_resource_path(os.path.join("assets", "vexa_logo.ico"))
 
     window = webview.create_window(
-        title="VEXA v4.1.0 // Enterprise Digital Forensics Hub",
+        title="VEXA v4.1.1 // Enterprise Digital Forensics Hub",
         url=index_url,
         js_api=api,
-        width=1320,
-        height=840,
+        width=1340,
+        height=850,
         min_size=(1060, 680),
         background_color="#09090B",
         text_select=True,

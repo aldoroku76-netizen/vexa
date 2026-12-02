@@ -2,7 +2,7 @@
   <img src="assets/vexa_logo.svg" alt="VEXA Forensic Hub Logo" width="136" />
 </p>
 
-<h1 align="center">VEXA Forensic Hub (v4.1.0)</h1>
+<h1 align="center">VEXA Forensic Hub (v4.1.1)</h1>
 
 <p align="center">
   <strong>Enterprise Windows PE, DRM Virtualization, and In-Memory Forensic Orchestration Hub</strong><br/>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-4.1.0-CCFF00?style=flat-square&labelColor=09090B" alt="Version 4.1.0" />
+  <img src="https://img.shields.io/badge/Version-4.1.1-CCFF00?style=flat-square&labelColor=09090B" alt="Version 4.1.1" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011%20%7C%20WebView2-18181B?style=flat-square" alt="Windows WebView2" />
   <img src="https://img.shields.io/badge/Hub%20License-MIT%20(Timotius)-27272A?style=flat-square" alt="MIT License" />
 </p>
@@ -93,7 +93,7 @@ All external analysis engines remain the intellectual property of their respecti
 For complete step-by-step instructions (including no-Python Portable ZIP execution and DRM vs Malware verdict interpretation), see **[USAGE.md](USAGE.md)**.
 
 ### Option A: Portable Release (No Python Required)
-1. Download **`VEXA_v4.1.0_Win64_Portable.zip`** from [Releases](https://github.com/aldoroku76-netizen/vexa/releases).
+1. Download **`VEXA_v4.1.1_Win64_Portable.zip`** from [Releases](https://github.com/aldoroku76-netizen/vexa/releases).
 2. Extract all files into a local folder, keeping `bin\` beside `VEXA_Forensic_Suite.exe`.
 3. Double-click `VEXA_Forensic_Suite.exe` (or run elevated for full Layer 3/4 `pe-sieve64` inspection).
 
@@ -126,5 +126,5 @@ ruff check src/ tests/
 pytest -v
 pyinstaller --clean vexa_onefile.spec
 Get-FileHash dist\VEXA_Forensic_Suite.exe -Algorithm SHA256
-Get-FileHash dist\VEXA_v4.1.0_Win64_Portable.zip -Algorithm SHA256
+Get-FileHash dist\VEXA_v4.1.1_Win64_Portable.zip -Algorithm SHA256
 ```

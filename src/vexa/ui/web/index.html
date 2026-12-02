@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VEXA v4.1.0 // Enterprise Digital Forensics Hub</title>
+  <title>VEXA v4.1.1 // Enterprise Digital Forensics Hub</title>
   <link rel="stylesheet" href="vendor/lenis.css">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -15,7 +15,7 @@
         <div class="brand">
           <img src="../../../../assets/vexa_header_28.png" alt="VEXA" class="brand-logo" onerror="this.style.display='none'">
           <div>
-            <div class="brand-name">VEXA <span class="brand-version">v4.1.0</span></div>
+            <div class="brand-name">VEXA <span class="brand-version">v4.1.1</span></div>
             <div class="brand-subtitle">ENTERPRISE DIGITAL FORENSICS HUB</div>
           </div>
         </div>
@@ -38,6 +38,11 @@
           <button type="button" id="btn-run-audit" class="btn btn-primary">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
             RUN AUDIT
+          </button>
+
+          <button type="button" id="btn-topbar-pebear" class="btn btn-secondary" title="Launch External PE-bear Disassembler">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            OPEN PE-BEAR
           </button>
 
           <div class="dropdown" id="export-dropdown">
@@ -75,6 +80,11 @@
         <div class="progress-status">
           <span id="status-message" class="status-msg">Ready for binary, process PID, or parallel directory triage</span>
           <div class="status-right">
+            <div class="engine-strip" id="engine-strip">
+              <button type="button" class="engine-pill mono" id="eng-pill-diec" data-engine="diec" title="Click to verify or locate diec.exe">DIE: CHECKING</button>
+              <button type="button" class="engine-pill mono" id="eng-pill-pe-bear" data-engine="pe-bear" title="Click to verify or locate PE-bear.exe">PE-BEAR: CHECKING</button>
+              <button type="button" class="engine-pill mono" id="eng-pill-pe-sieve64" data-engine="pe-sieve64" title="Click to verify or locate pe-sieve64.exe">PE-SIEVE: CHECKING</button>
+            </div>
             <button type="button" id="btn-cancel-scan" class="btn btn-danger-sm" hidden>CANCEL SCAN</button>
             <span id="status-pct" class="mono status-pct">0%</span>
           </div>
@@ -137,41 +147,49 @@
               <span class="pill" id="anatomy-active-pill">Click or hover a layer</span>
             </div>
             <div class="anatomy-split">
-              <svg id="isometric-pipeline-svg" class="isometric-svg" viewBox="0 0 420 310" aria-label="5-Layer Forensic Pipeline Isometric Stack">
+              <svg id="isometric-pipeline-svg" class="isometric-svg" viewBox="0 0 470 310" aria-label="5-Layer Forensic Pipeline Isometric Stack">
                 <defs>
                   <marker id="flow-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                     <path d="M 0 1 L 8 5 L 0 9 z" fill="#71717A"/>
                   </marker>
                 </defs>
                 <g class="iso-layer" data-layer="5" tabindex="0">
-                  <polygon class="iso-top" points="210,18 335,58 210,98 85,58"></polygon>
-                  <polygon class="iso-left" points="85,58 210,98 210,114 85,74"></polygon>
-                  <polygon class="iso-right" points="335,58 210,98 210,114 335,74"></polygon>
-                  <text class="iso-label" x="210" y="62" text-anchor="middle">L5 // DRM vs Threat Matrix</text>
+                  <polygon class="iso-top" points="180,18 305,58 180,98 55,58"></polygon>
+                  <polygon class="iso-left" points="55,58 180,98 180,114 55,74"></polygon>
+                  <polygon class="iso-right" points="305,58 180,98 180,114 305,74"></polygon>
+                  <text class="iso-label" x="180" y="62" text-anchor="middle">L5 // DRM vs Threat Matrix</text>
                 </g>
                 <g class="iso-layer" data-layer="4" tabindex="0">
-                  <polygon class="iso-top" points="210,72 335,112 210,152 85,112"></polygon>
-                  <polygon class="iso-left" points="85,112 210,152 210,168 85,128"></polygon>
-                  <polygon class="iso-right" points="335,112 210,152 210,168 335,128"></polygon>
-                  <text class="iso-label" x="210" y="116" text-anchor="middle">L4 // OS Token &amp; Registry</text>
+                  <polygon class="iso-top" points="180,72 305,112 180,152 55,112"></polygon>
+                  <polygon class="iso-left" points="55,112 180,152 180,168 55,128"></polygon>
+                  <polygon class="iso-right" points="305,112 180,152 180,168 305,128"></polygon>
+                  <text class="iso-label" x="180" y="116" text-anchor="middle">L4 // OS Token &amp; Registry</text>
                 </g>
                 <g class="iso-layer" data-layer="3" tabindex="0">
-                  <polygon class="iso-top" points="210,126 335,166 210,206 85,166"></polygon>
-                  <polygon class="iso-left" points="85,166 210,206 210,222 85,182"></polygon>
-                  <polygon class="iso-right" points="335,166 210,206 210,222 335,182"></polygon>
-                  <text class="iso-label" x="210" y="170" text-anchor="middle">L3 // PE-sieve In-Memory</text>
+                  <polygon class="iso-top" points="180,126 305,166 180,206 55,166"></polygon>
+                  <polygon class="iso-left" points="55,166 180,206 180,222 55,182"></polygon>
+                  <polygon class="iso-right" points="305,166 180,206 180,222 305,182"></polygon>
+                  <text class="iso-label" x="180" y="170" text-anchor="middle">L3 // PE-sieve In-Memory</text>
                 </g>
                 <g class="iso-layer" data-layer="2" tabindex="0">
-                  <polygon class="iso-top" points="210,180 335,220 210,260 85,220"></polygon>
-                  <polygon class="iso-left" points="85,220 210,260 210,276 85,236"></polygon>
-                  <polygon class="iso-right" points="335,220 210,260 210,276 335,236"></polygon>
-                  <text class="iso-label" x="210" y="224" text-anchor="middle">L2 // Headers, IAT &amp; MITRE</text>
+                  <polygon class="iso-top" points="180,180 305,220 180,260 55,220"></polygon>
+                  <polygon class="iso-left" points="55,220 180,260 180,276 55,236"></polygon>
+                  <polygon class="iso-right" points="305,220 180,260 180,276 305,236"></polygon>
+                  <text class="iso-label" x="180" y="224" text-anchor="middle">L2 // Headers, IAT &amp; MITRE</text>
                 </g>
                 <g class="iso-layer" data-layer="1" tabindex="0">
-                  <polygon class="iso-top" points="210,234 335,274 210,304 85,274"></polygon>
-                  <text class="iso-label" x="210" y="274" text-anchor="middle">L1 // Static &amp; MMap Entropy</text>
+                  <polygon class="iso-top" points="180,234 305,274 180,304 55,274"></polygon>
+                  <text class="iso-label" x="180" y="274" text-anchor="middle">L1 // Static &amp; MMap Entropy</text>
                 </g>
-                <line x1="48" y1="274" x2="48" y2="58" stroke="#52525B" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#flow-arrow)"/>
+                <line x1="28" y1="274" x2="28" y2="58" stroke="#52525B" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#flow-arrow)"/>
+                <line x1="305" y1="220" x2="342" y2="188" stroke="#F59E0B" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#flow-arrow)"/>
+                <g class="iso-pebear" id="iso-pebear-launch" tabindex="0" role="button" aria-label="Launch PE-bear Static Disassembler">
+                  <polygon class="iso-pebear-top" points="395,148 462,174 395,200 328,174"></polygon>
+                  <polygon class="iso-left" points="328,174 395,200 395,212 328,186"></polygon>
+                  <polygon class="iso-right" points="462,174 395,200 395,212 462,186"></polygon>
+                  <text class="iso-label" x="395" y="172" text-anchor="middle">PE-bear</text>
+                  <text class="iso-sublabel" x="395" y="185" text-anchor="middle">SIG.txt / Launch</text>
+                </g>
               </svg>
               <div class="anatomy-detail" id="anatomy-detail">
                 <div class="anatomy-status-badge" id="anatomy-status">IDLE</div>
@@ -289,7 +307,10 @@
         <div class="panel-toolbar">
           <div id="headers-banner" class="banner-text mono">PE Headers, VUNE Weaknesses &amp; MITRE telemetry</div>
           <div class="btn-group">
-            <button type="button" id="btn-open-pebear" class="btn btn-secondary btn-sm" disabled>Open PE-bear</button>
+            <button type="button" id="btn-open-pebear" class="btn btn-secondary btn-sm">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              Deep Disassemble in PE-bear
+            </button>
             <button type="button" class="btn btn-secondary btn-sm layer-btn" data-layer="2">Run Layer 2 Only</button>
           </div>
         </div>
@@ -407,7 +428,7 @@
     <div class="modal tutorial-modal" role="dialog" aria-modal="true" aria-labelledby="tutorial-modal-title">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">VEXA v4.1.0 Fast Tutorial</div>
+          <div class="eyebrow">VEXA v4.1.1 Fast Tutorial</div>
           <h2 id="tutorial-modal-title" class="card-title">Operator Quick Onboarding</h2>
         </div>
         <button type="button" id="btn-close-tutorial" class="btn btn-secondary btn-sm">Close</button>
@@ -456,7 +477,7 @@
                   <text x="58" y="153" text-anchor="middle" fill="#FAFAFA" font-family="JetBrains Mono, monospace" font-size="9">diec.exe</text>
                   <text x="58" y="182" text-anchor="middle" fill="#A1A1AA" font-family="Inter, sans-serif" font-size="9">horsicq (MIT)</text>
                 </g>
-                <g>
+                <g class="iso-pebear-trigger" tabindex="0" role="button" aria-label="Click to launch PE-bear">
                   <polygon points="170,134 222,150 170,166 118,150" fill="#121215" stroke="#F59E0B" stroke-width="1.2"/>
                   <text x="170" y="153" text-anchor="middle" fill="#FAFAFA" font-family="JetBrains Mono, monospace" font-size="9">PE-bear + SIG</text>
                   <text x="170" y="182" text-anchor="middle" fill="#A1A1AA" font-family="Inter, sans-serif" font-size="9">hasherezade / Capstone</text>
@@ -566,6 +587,34 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Engine Setup / Locate Modal -->
+  <div class="modal-backdrop" id="engine-modal" hidden data-lenis-prevent>
+    <div class="modal engine-modal" role="dialog" aria-modal="true" aria-labelledby="engine-modal-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">External Hub Engine Configuration</div>
+          <h2 id="engine-modal-title" class="card-title">Engine Status</h2>
+        </div>
+        <button type="button" id="btn-close-engine" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div class="modal-body" data-lenis-prevent>
+        <div class="engine-meta-box">
+          <div><span class="eyebrow">Availability:</span> <span id="engine-modal-status" class="mono">MISSING</span></div>
+          <div><span class="eyebrow">Author / License:</span> <span id="engine-modal-author" class="mono">-</span></div>
+          <div><span class="eyebrow">Resolved Path:</span></div>
+          <code id="engine-modal-path" class="mono">-</code>
+        </div>
+        <p class="tut-copy">
+          VEXA orchestrates external reverse-engineering tools cleanly from <code>bin/</code> without packing them inside the executable. Browse for your local binary or download the upstream release archive.
+        </p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btn-engine-release" class="btn btn-secondary btn-sm">Open Official GitHub Release</button>
+        <button type="button" id="btn-engine-locate" class="btn btn-primary btn-sm">Locate Executable...</button>
       </div>
     </div>
   </div>

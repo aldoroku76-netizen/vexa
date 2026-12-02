@@ -6,10 +6,11 @@ import time
 
 import pytest
 
-from vexa import __author__, __version__, get_external_bin_path, get_resource_path
+from vexa import __author__, __version__, get_external_bin_path, get_resource_path, resolve_external_tool
 from vexa.cli import main as cli_main
 from vexa.core.folder_scanner import has_mz_magic, scan_directory_parallel
 from vexa.core.mitre_mapper import map_to_mitre_attack
+from vexa.core.orchestrator import engine_status
 from vexa.core.report_exporter import generate_corporate_html_report
 from vexa.report_generator import generate_html_report
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
@@ -309,8 +310,58 @@ def test_parallel_folder_scanner_mz_prefilter_and_cancel(tmp_path) -> None:
     assert "CANCELLED" in cancelled_rep["overall_verdict"]
 
 
+def test_resolve_external_tool_nested_and_launch_pebear_cwd(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    app_dir = tmp_path / "vexa_portable"
+    app_dir.mkdir()
+    fake_exe = app_dir / "VEXA_Forensic_Suite.exe"
+    fake_exe.write_bytes(b"MZ")
+
+    nested_pebear = app_dir / "bin" / "pe-bear" / "PE-bear_0.7.0_x64" / "PE-bear.exe"
+    nested_pebear.parent.mkdir(parents=True)
+    nested_pebear.write_bytes(b"MZ")
+
+    target_bin = tmp_path / "sample.exe"
+    target_bin.write_bytes(b"MZ")
+
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    resolved = resolve_external_tool("pe-bear", "PE-bear.exe", alt_folders=("PE - Bear",))
+    assert resolved is not None
+    assert os.path.normcase(resolved) == os.path.normcase(str(nested_pebear))
+
+    popen_calls = []
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append((cmd, kwargs))
+
+        class _DummyProc:
+            pid = 4242
+
+        return _DummyProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    # Target mode launch
+    assert BinarySecurityAuditor.launch_pebear(str(target_bin)) is True
+    # Standalone standby launch
+    assert BinarySecurityAuditor.launch_pebear(None) is True
+
+    assert len(popen_calls) == 2
+    assert os.path.normcase(popen_calls[0][0][0]) == os.path.normcase(str(nested_pebear))
+    assert os.path.normcase(popen_calls[0][0][1]) == os.path.normcase(str(target_bin))
+    assert os.path.normcase(popen_calls[0][1]["cwd"]) == os.path.normcase(str(nested_pebear.parent))
+    assert popen_calls[1][0] == [resolved]
+    assert os.path.normcase(popen_calls[1][1]["cwd"]) == os.path.normcase(str(nested_pebear.parent))
+
+    statuses = engine_status()
+    assert set(statuses.keys()) == {"diec", "pe-bear", "pe-sieve64"}
+    assert statuses["pe-bear"]["available"] is True
+    assert statuses["pe-bear"]["status"] == "READY"
+
+
 def test_cli_version_ui_assets_and_no_em_dash() -> None:
-    assert __version__ == "4.1.0"
+    assert __version__ == "4.1.1"
     assert __author__ == "Timotius"
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])
