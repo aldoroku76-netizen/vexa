@@ -58,8 +58,11 @@ Place portable external engines inside `bin/` (not tracked in Git):
 # Launch desktop GUI
 vexa --gui
 
-# Headless PE audit with Markdown + HTML + JSON output
-vexa --pe path\to\target.exe --json out.json --report report.md
+# Headless PE audit (module invocation)
+python -m vexa --cli --pe "C:\Windows\System32\notepad.exe" --out audit_notepad.json
+
+# Headless PE audit via console script + Markdown/HTML documentation
+vexa --cli --pe "C:\Windows\System32\notepad.exe" --out audit_entrypoint.json --report report.md
 ```
 
 ### Quality Gate & Single-EXE Build

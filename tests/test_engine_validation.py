@@ -7,7 +7,7 @@ import pytest
 from vexa import __version__, get_resource_path
 from vexa.cli import main as cli_main
 from vexa.report_generator import generate_html_report
-from vexa.sec_auditor_core import BinarySecurityAuditor
+from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
 
 
 def _build_synthetic_pe64(
@@ -183,6 +183,34 @@ def test_html_report_escapes_script_tags() -> None:
     )
     assert "<script>alert(1)</script>" not in html_out
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+
+
+def test_invalid_pe_raises_clean_error_and_cli_exits_cleanly(tmp_path) -> None:
+    bad_file = tmp_path / "not_a_pe.txt"
+    bad_file.write_text("plain text payload", encoding="utf-8")
+    with pytest.raises(InvalidPEFormatError):
+        BinarySecurityAuditor(str(bad_file))
+
+    rc = cli_main(["--cli", "--pe", str(bad_file)])
+    assert rc == 2
+
+
+def test_cli_produces_five_layer_json(tmp_path) -> None:
+    import json
+
+    pe_path = str(tmp_path / "cli_sample.exe")
+    out_json = str(tmp_path / "out.json")
+    _build_synthetic_pe64(
+        pe_path,
+        dll_chars=0x8160,
+        apis_by_dll=[("KERNEL32.dll", ["GetCurrentProcess"])],
+    )
+    rc = cli_main(["--cli", "--pe", pe_path, "--out", out_json])
+    assert rc == 0
+    with open(out_json, encoding="utf-8") as fh:
+        data = json.load(fh)
+    for key in ("static", "headers", "drm_vs_malware", "pesieve", "system_audit"):
+        assert key in data and bool(data[key]), f"Missing or empty key: {key}"
 
 
 def test_cli_version_and_no_em_dash() -> None:

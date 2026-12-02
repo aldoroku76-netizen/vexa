@@ -177,6 +177,10 @@ SCRIPT_THREAT_RULES: Tuple[Tuple[str, int, str, str, re.Pattern[str]], ...] = (
 )
 
 
+class InvalidPEFormatError(pefile.PEFormatError, ValueError):
+    """Raised when a target file is not a valid Windows PE binary."""
+
+
 class BinarySecurityAuditor:
     """High-performance, thread-safe PE & runtime memory forensic engine.
 
@@ -211,7 +215,12 @@ class BinarySecurityAuditor:
         self.dump_dir = os.path.abspath(dump_dir)
         os.makedirs(self.dump_dir, exist_ok=True)
         # Skip massive relocation/resource/debug tables initially for fast startup.
-        self.pe = pefile.PE(self.target_pe_path, fast_load=True)
+        try:
+            self.pe = pefile.PE(self.target_pe_path, fast_load=True)
+        except pefile.PEFormatError as exc:
+            raise InvalidPEFormatError(
+                f"Not a valid Windows PE binary ({self.target_pe_path}): {exc}"
+            ) from exc
         self._directories_parsed = False
         self._parse_lock = threading.Lock()
 
