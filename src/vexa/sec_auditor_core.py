@@ -33,7 +33,9 @@ from vexa.win_forensics import (
     audit_live_process_memory_and_modules,
     audit_loaded_kernel_drivers,
     audit_windows_security_posture,
+    classify_startup_and_defender_entries,
     read_hosts_file_entries,
+    sanitize_username_paths,
     verify_authenticode_signature,
 )
 
@@ -62,7 +64,9 @@ def _resolve_engine_path(candidates: Sequence[str]) -> str:
         if hit:
             return hit
     elif candidates == PESIEVE_CANDIDATES:
-        hit = resolve_engine("pe-sieve64")
+        from vexa.core.memory_scanner import resolve_pesieve_executable
+
+        hit = resolve_pesieve_executable()
         if hit:
             return hit
     elif candidates == PEBEAR_CANDIDATES:
@@ -777,11 +781,75 @@ class BinarySecurityAuditor:
             "dump_artifacts": dump_artifacts,
         }
 
+    @staticmethod
+    def classify_pesieve_result(res: Optional[Dict[str, Any]]) -> str:
+        """Classify PE-sieve execution outcome for academic/DFIR reporting."""
+        if not isinstance(res, dict) or not res:
+            return "Not Run"
+        explicit = str(res.get("failure_classification") or "").strip()
+        if explicit and explicit != "Not Run":
+            return explicit
+        status = str(res.get("status") or "").lower().strip()
+        if status in ("timeout", "ok_partial_timeout"):
+            return "Timeout [Large RWX Process]"
+        if status == "skipped":
+            return "Skipped [No Live PID]"
+        if status == "missing_binary":
+            return "Missing Binary"
+        if status == "access_denied":
+            return "Access Denied [Ring-0 Anti-Cheat Block]"
+
+        msg_blob = " ".join(
+            str(res.get(k) or "") for k in ("message", "stderr", "output", "reason")
+        ).lower()
+        rc = res.get("returncode")
+        access_denied_tokens = (
+            "access is denied",
+            "access denied",
+            "cannot open",
+            "could not open",
+            "failed to open",
+            "openprocess",
+            "error: 5",
+            "0x5",
+            "0xc0000022",
+            "protected process",
+            "anti-cheat",
+            "insufficient privileges",
+        )
+        if any(tok in msg_blob for tok in access_denied_tokens) or (
+            status in ("raw", "error") and rc in (5, -1, 0xC0000022) and not res.get("report")
+        ):
+            return "Access Denied [Ring-0 Anti-Cheat Block]"
+
+        if status == "ok" or (
+            status == "raw_dump_only" and (res.get("dump_artifacts") or {}).get("present")
+        ):
+            return "Completed"
+        return f"Error [{status or 'unknown'}]"
+
     @classmethod
-    def scan_pid_pesieve(cls, pid: int, dump_dir: str = "./forensic_dumps", dump_mode: int = 1) -> Dict[str, Any]:
+    def scan_pid_pesieve(
+        cls,
+        pid: int,
+        dump_dir: str = "./forensic_dumps",
+        dump_mode: int = 1,
+        timeout_s: int = 150,
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        primary_timeout = max(1, int(timeout_s))
+        fallback_timeout = min(60, max(30, primary_timeout // 2))
+
         pesieve_exe = _resolve_engine_path(PESIEVE_CANDIDATES)
         if not os.path.isfile(pesieve_exe):
-            return {"status": "missing_binary", "expected_path": pesieve_exe}
+            out = {
+                "status": "missing_binary",
+                "expected_path": pesieve_exe,
+                "scan_duration_seconds": round(time.perf_counter() - t0, 2),
+                "timeout_limit_seconds": primary_timeout,
+            }
+            out["failure_classification"] = cls.classify_pesieve_result(out)
+            return out
 
         pid_dump_dir = os.path.abspath(os.path.join(dump_dir, f"pid_{pid}"))
         os.makedirs(pid_dump_dir, exist_ok=True)
@@ -796,7 +864,7 @@ class BinarySecurityAuditor:
                     "/iat", "3", "/threads", "/dmode", str(dump_mode), "/jlvl", "1",
                     "/quiet", "/dir", pid_dump_dir, "/json",
                 ],
-                90,
+                primary_timeout,
             ),
             (
                 "fast_exec_fallback (/data 0 /shellc 1 /iat 1)",
@@ -805,12 +873,12 @@ class BinarySecurityAuditor:
                     "/iat", "1", "/dmode", str(dump_mode), "/jlvl", "1",
                     "/quiet", "/dir", pid_dump_dir, "/json",
                 ],
-                30,
+                fallback_timeout,
             ),
         ]
 
         last_timeout_msg = ""
-        for profile_name, cmd, timeout_s in profiles:
+        for profile_name, cmd, prof_timeout_s in profiles:
             try:
                 proc = subprocess.run(
                     cmd,
@@ -818,19 +886,31 @@ class BinarySecurityAuditor:
                     text=True,
                     stdin=subprocess.DEVNULL,
                     cwd=pesieve_dir,
-                    timeout=timeout_s,
+                    timeout=prof_timeout_s,
                     creationflags=CREATE_NO_WINDOW,
                 )
-                return cls._parse_pesieve_output(
+                out = cls._parse_pesieve_output(
                     proc.stdout.strip(), proc.stderr.strip(), proc.returncode, pid_dump_dir, profile_name
                 )
+                out["scan_duration_seconds"] = round(time.perf_counter() - t0, 2)
+                out["timeout_limit_seconds"] = prof_timeout_s
+                classification = cls.classify_pesieve_result(out)
+                out["failure_classification"] = classification
+                if classification == "Access Denied [Ring-0 Anti-Cheat Block]":
+                    out["status"] = "access_denied"
+                    if not out.get("message"):
+                        out["message"] = (
+                            f"PE-sieve access denied while inspecting PID {pid} "
+                            "(likely blocked by Ring-0 anti-cheat kernel driver or Protected Process Light)."
+                        )
+                return out
             except subprocess.TimeoutExpired:
-                last_timeout_msg = f"pe-sieve ({profile_name}) timed out after {timeout_s}s on PID {pid}"
+                last_timeout_msg = f"pe-sieve ({profile_name}) timed out after {prof_timeout_s}s on PID {pid}"
                 report_file = os.path.join(pid_dump_dir, "scan_report.json")
                 if os.path.isfile(report_file):
                     try:
                         with open(report_file, encoding="utf-8") as rf:
-                            return {
+                            out = {
                                 "status": "ok_partial_timeout",
                                 "scan_profile": profile_name,
                                 "returncode": -1,
@@ -838,16 +918,35 @@ class BinarySecurityAuditor:
                                 "report": json.load(rf),
                                 "dump_artifacts": summarize_pesieve_dump_dir(pid_dump_dir),
                                 "message": last_timeout_msg,
+                                "scan_duration_seconds": round(time.perf_counter() - t0, 2),
+                                "timeout_limit_seconds": prof_timeout_s,
+                                "failure_classification": "Timeout [Large RWX Process]",
                             }
+                            return out
                     except Exception:
                         pass
             except Exception as exc:
-                return {"status": "error", "scan_profile": profile_name, "message": str(exc)}
+                out = {
+                    "status": "error",
+                    "scan_profile": profile_name,
+                    "message": str(exc),
+                    "scan_duration_seconds": round(time.perf_counter() - t0, 2),
+                    "timeout_limit_seconds": prof_timeout_s,
+                }
+                out["failure_classification"] = cls.classify_pesieve_result(out)
+                return out
 
-        return {"status": "timeout", "message": last_timeout_msg or f"pe-sieve timed out on PID {pid}", "dump_dir": pid_dump_dir}
+        return {
+            "status": "timeout",
+            "message": last_timeout_msg or f"pe-sieve timed out on PID {pid}",
+            "dump_dir": pid_dump_dir,
+            "scan_duration_seconds": round(time.perf_counter() - t0, 2),
+            "timeout_limit_seconds": primary_timeout,
+            "failure_classification": "Timeout [Large RWX Process]",
+        }
 
-    def scan_process_memory_pesieve(self, pid: int, dump_mode: int = 1) -> Dict[str, Any]:
-        return self.scan_pid_pesieve(pid, dump_dir=self.dump_dir, dump_mode=dump_mode)
+    def scan_process_memory_pesieve(self, pid: int, dump_mode: int = 1, timeout_s: int = 150) -> Dict[str, Any]:
+        return self.scan_pid_pesieve(pid, dump_dir=self.dump_dir, dump_mode=dump_mode, timeout_s=timeout_s)
 
     @staticmethod
     def _is_local_or_private_ip(addr_port: str) -> bool:
@@ -884,7 +983,10 @@ class BinarySecurityAuditor:
 
     @classmethod
     def audit_system_and_token(
-        cls, pid: Optional[int] = None, progress_cb: Optional[Callable[[str], None]] = None
+        cls,
+        pid: Optional[int] = None,
+        progress_cb: Optional[Callable[[str], None]] = None,
+        target_path: str = "",
     ) -> Dict[str, Any]:
         if progress_cb:
             progress_cb("LAYER 4 // Reading hosts file, Windows Defender/VBS posture & Ring-1 drivers...")
@@ -931,6 +1033,11 @@ class BinarySecurityAuditor:
                 except OSError as e:
                     entries["_access"] = f"Locked/Empty ({e})"
                 result["registry_persistence"][label] = entries
+
+        result["registry_classification"] = classify_startup_and_defender_entries(
+            result["registry_persistence"],
+            target_path=target_path,
+        )
 
         if pid is None:
             return result
@@ -1418,11 +1525,342 @@ class BinarySecurityAuditor:
         }
 
     @staticmethod
+    def build_three_way_attribution(
+        static_data: Optional[Dict[str, Any]],
+        header_data: Optional[Dict[str, Any]],
+        pesieve_data: Optional[Dict[str, Any]] = None,
+        system_data: Optional[Dict[str, Any]] = None,
+        folder_report: Optional[Dict[str, Any]] = None,
+        string_iocs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Split telemetry into Commercial Anti-Tamper, Crack/Bypass Regressions, and True Malware IOCs."""
+        s = static_data or {}
+        h = header_data or {}
+        p = pesieve_data or {}
+        sys_a = system_data or {}
+        folder = folder_report or {}
+        iocs = string_iocs or {}
+
+        sections = s.get("sections", []) if isinstance(s, dict) else []
+        die_prots = s.get("die_protections", []) if isinstance(s, dict) else []
+        gt75_mb = float(s.get("high_entropy_gt75_mb", 0.0) or 0.0)
+        flagged = h.get("flagged_iat", {}) if isinstance(h, dict) else {}
+        tls_cbs = h.get("tls_callbacks", []) if isinstance(h, dict) else []
+        ep_sec = str(h.get("entry_point_section", "") or "")
+        ep_outside = bool(h.get("entry_point_outside_text", False))
+        file_path = str(s.get("file_path", "") or "")
+        fname = os.path.basename(file_path) if file_path else ""
+
+        commercial_traits: List[str] = []
+        oversized_secs = [
+            f"{sec.get('name', '?')} ({round(max(int(sec.get('vsize', 0) or 0), int(sec.get('rsize', 0) or 0)) / (1024 * 1024), 1)} MB)"
+            for sec in sections
+            if max(int(sec.get("vsize", 0) or 0), int(sec.get("rsize", 0) or 0)) > 50 * 1024 * 1024
+        ]
+        if oversized_secs:
+            commercial_traits.append(f"Oversized sections (>50 MB): {', '.join(oversized_secs)}")
+
+        high_ent_secs = [
+            f"{sec.get('name', '?')} ({sec.get('entropy', 0.0)})"
+            for sec in sections
+            if float(sec.get("entropy", 0.0) or 0.0) > 7.2 and str(sec.get("name", "")).lower() != ".rsrc"
+        ]
+        if high_ent_secs or gt75_mb >= 5.0:
+            sec_desc = ", ".join(high_ent_secs[:8]) if high_ent_secs else f"{gt75_mb} MB >=7.5 bit/byte"
+            commercial_traits.append(f"High-entropy encrypted/VM blocks (>7.2): {sec_desc}")
+
+        if tls_cbs:
+            commercial_traits.append(f"TLS callbacks before EntryPoint: {len(tls_cbs)} ({', '.join(str(x) for x in tls_cbs[:4])})")
+
+        anti_debug_apis = flagged.get("Anti_Debug_DRM_Or_Evasion") or []
+        if anti_debug_apis:
+            commercial_traits.append(f"Anti-debug / evasion imports ({len(anti_debug_apis)}): {', '.join(anti_debug_apis[:6])}")
+
+        if die_prots:
+            commercial_traits.append(f"DIE commercial protector/packer signatures: {', '.join(str(x) for x in die_prots[:4])}")
+
+        crack_regressions: List[str] = []
+        if h:
+            sig_valid = bool(h.get("authenticode_valid", False))
+            sig_tampered = bool(h.get("signature_tampered", False))
+            sig_status = str(h.get("signature_status") or "UNSIGNED")
+            if sig_tampered:
+                crack_regressions.append(f"Broken/tampered Authenticode signature ({sig_status})")
+            elif not sig_valid:
+                crack_regressions.append(f"Missing valid Authenticode publisher signature ({sig_status})")
+
+            mit = h.get("mitigations") or {}
+            dep_val = mit.get("DEP_NX") if "DEP_NX" in mit else mit.get("DEP")
+            disabled_mits = [k for k in ("ASLR", "CFG", "ForceIntegrity") if k in mit and not mit.get(k)]
+            if dep_val is False:
+                disabled_mits.append("DEP")
+            if disabled_mits:
+                crack_regressions.append(f"Disabled exploit mitigations: {', '.join(disabled_mits)}")
+
+            if ep_outside or (ep_sec and ep_sec.lower() not in (".text", "code")):
+                crack_regressions.append(f"Non-.text EntryPoint section: {ep_sec or 'UNKNOWN'} ({h.get('entry_point_rva', '-')})")
+
+        proxy_hits: List[str] = []
+        if fname and fname.lower() in CRACK_PROXY_DLL_NAMES and not bool(h.get("authenticode_valid", False)):
+            proxy_hits.append(f"{fname} ({h.get('signature_status', 'UNSIGNED')})")
+        f_stats = folder.get("stats") or {}
+        for p_rel in f_stats.get("crack_proxy_dlls") or []:
+            if str(p_rel) not in proxy_hits:
+                proxy_hits.append(str(p_rel))
+        for f_item in folder.get("files") or []:
+            bname = os.path.basename(str(f_item.get("file_name") or f_item.get("rel_path") or "")).lower()
+            if bname in CRACK_PROXY_DLL_NAMES and not bool(f_item.get("signed")):
+                lbl = str(f_item.get("rel_path") or f_item.get("file_name") or bname)
+                if lbl not in proxy_hits:
+                    proxy_hits.append(lbl)
+        deep_proc = sys_a.get("runtime_process_deep") or {}
+        for cmod in (deep_proc.get("loaded_modules_summary") or {}).get("crack_or_bypass_modules") or []:
+            mlbl = f"{cmod.get('module', '-')} ({cmod.get('signature_status', 'UNSIGNED')})"
+            if mlbl not in proxy_hits:
+                proxy_hits.append(mlbl)
+        if proxy_hits:
+            crack_regressions.append(f"Unsigned sideloaded proxy/bypass DLLs ({len(proxy_hits)}): {', '.join(proxy_hits[:10])}")
+
+        malware_iocs: List[str] = []
+        ps_report = p.get("report", {}) if isinstance(p, dict) else {}
+        ps_scan = ps_report.get("scan_report", ps_report).get("scanned", {}) if isinstance(ps_report, dict) else {}
+        ps_mod = ps_scan.get("modified", ps_scan) if isinstance(ps_scan, dict) else {}
+        replaced = int(ps_mod.get("replaced", 0) or 0) if isinstance(ps_mod, dict) else 0
+        implanted = (
+            (int(ps_mod.get("implanted", 0) or 0) + int(ps_mod.get("implanted_pe", 0) or 0) + int(ps_mod.get("implanted_shc", 0) or 0))
+            if isinstance(ps_mod, dict) else 0
+        )
+        inj_apis = flagged.get("Process_Injection") or []
+        xref_map = h.get("iat_xref_validation") or {}
+        inj_xrefs = [api for api in inj_apis if (xref_map.get(api) or {}).get("callsite_count", 0) > 0]
+        if replaced > 0 or implanted > 0:
+            malware_iocs.append(
+                f"Live PE-sieve memory implants detected (replaced={replaced}, implanted={implanted})"
+            )
+        if inj_xrefs:
+            malware_iocs.append(f"Verified .text process injection xrefs: {', '.join(inj_xrefs[:6])}")
+        elif inj_apis and not bool(h.get("authenticode_valid", False)):
+            malware_iocs.append(f"Unsigned binary imports process injection APIs: {', '.join(inj_apis[:6])}")
+
+        reg_cls = sys_a.get("registry_classification")
+        if not isinstance(reg_cls, dict) and sys_a.get("registry_persistence"):
+            reg_cls = classify_startup_and_defender_entries(sys_a.get("registry_persistence"), target_path=file_path or str(folder.get("folder_path") or ""))
+        game_excls = (reg_cls or {}).get("game_or_suspicious_defender_exclusions") or []
+        if game_excls:
+            malware_iocs.append(
+                f"Defender exclusion tampering ({len(game_excls)}): "
+                + "; ".join(f"{e.get('path', '-')} [{e.get('reason', '-')}]" for e in game_excls[:5])
+            )
+        for f_item in folder.get("files") or []:
+            f_findings = " | ".join(str(x) for x in (f_item.get("findings") or []))
+            rel_n = str(f_item.get("rel_path") or f_item.get("file_name") or "-")
+            if "DEFENDER_EXCLUSION_TAMPER" in f_findings:
+                malware_iocs.append(f"Script attempts Windows Defender exclusion tampering: {rel_n}")
+            if any(tok in f_findings for tok in ("ENCODED_OR_HIDDEN_SHELL", "REMOTE_STAGER_DOWNLOAD", "SHADOW_COPY_WIPE")):
+                malware_iocs.append(f"Obfuscated PowerShell / dropper / shadow-wipe script in {rel_n}: {f_findings[:140]}")
+
+        for pr in h.get("evidence_proofs") or []:
+            pid_tag = str(pr.get("proof_id") or "")
+            if pid_tag in ("HOSTILE_CMD_STRING_PROOF", "STEALER_TARGET_PROOF"):
+                malware_iocs.append(f"{pid_tag} @ {pr.get('file_offset', '-')}: {pr.get('snippet', '-')}")
+
+        for item in (iocs.get("items") or [])[:40]:
+            cat = str(item.get("category") or "").lower()
+            rule = str(item.get("rule") or "").lower()
+            if any(tok in f"{cat} {rule}" for tok in ("powershell", "defender", "dropper", "encoded", "c2", "webhook", "shadow")):
+                malware_iocs.append(f"Static IOC [{item.get('category', '-')}]: {str(item.get('value', ''))[:100]}")
+                if len(malware_iocs) >= 16:
+                    break
+
+        ext_conns = sys_a.get("external_connections") or []
+        if ext_conns:
+            sock_str = ", ".join(f"{c.get('local', '-')}->{c.get('remote', '-')}" for c in ext_conns[:5])
+            malware_iocs.append(f"External public C2/network sockets ({len(ext_conns)}): {sock_str}")
+
+        # Deduplicate preserving order
+        def _dedup(seq: List[str]) -> List[str]:
+            seen_s = set()
+            res_l: List[str] = []
+            for entry in seq:
+                if entry not in seen_s:
+                    seen_s.add(entry)
+                    res_l.append(entry)
+            return res_l
+
+        commercial_traits = _dedup(commercial_traits)
+        crack_regressions = _dedup(crack_regressions)
+        malware_iocs = _dedup(malware_iocs)
+
+        if malware_iocs:
+            dominant = "TRUE_MALWARE_IOCS"
+        elif commercial_traits and crack_regressions:
+            dominant = "COMMERCIAL_DRM_WITH_BYPASS_REGRESSIONS"
+        elif commercial_traits:
+            dominant = "COMMERCIAL_ANTI_TAMPER"
+        elif crack_regressions:
+            dominant = "CRACK_BYPASS_REGRESSIONS"
+        else:
+            dominant = "CLEAN_BASELINE"
+
+        return {
+            "commercial_anti_tamper_traits": {
+                "count": len(commercial_traits),
+                "items": commercial_traits or ["No oversized >50 MB sections, heavy >7.2 entropy blocks, TLS callbacks, or anti-debug traits detected."],
+                "has_hits": bool(commercial_traits),
+            },
+            "crack_bypass_regressions": {
+                "count": len(crack_regressions),
+                "items": crack_regressions or ["No signature loss, disabled mitigations, non-.text EntryPoint, or unsigned proxy DLLs detected."],
+                "has_hits": bool(crack_regressions),
+            },
+            "true_malware_iocs": {
+                "count": len(malware_iocs),
+                "items": malware_iocs or ["No process injection, Defender exclusion tampering, script droppers, or suspicious external C2 sockets detected."],
+                "has_hits": bool(malware_iocs),
+            },
+            "dominant_attribution": dominant,
+        }
+
+    @staticmethod
+    def build_binary_snapshot_table(
+        single_report: Optional[Dict[str, Any]] = None,
+        folder_report: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Compile side-by-side binary & directory snapshot metrics for IEEE research tables."""
+        single = single_report or {}
+        folder = folder_report or {}
+        s = single.get("static") or {}
+        h = single.get("headers") or {}
+        sys_a = single.get("system_audit") or {}
+        stats = folder.get("stats") or {}
+
+        file_path = str(s.get("file_path") or "")
+        folder_path = str(folder.get("folder_path") or "")
+        size_bytes = int(s.get("file_size_bytes", 0) or 0)
+        sections = s.get("sections") or []
+        rwx_secs = [
+            sec for sec in sections
+            if "RWX" in str(sec.get("verdict", "")) or str(sec.get("perms", "")) == "RWX"
+        ]
+        rwx_bytes = sum(max(int(sec.get("vsize", 0) or 0), int(sec.get("rsize", 0) or 0)) for sec in rwx_secs)
+
+        mit_raw = h.get("mitigations") or {}
+        dep_val = mit_raw.get("DEP_NX") if "DEP_NX" in mit_raw else mit_raw.get("DEP")
+        mit_map = {
+            "ASLR": mit_raw.get("ASLR"),
+            "DEP": dep_val,
+            "CFG": mit_raw.get("CFG"),
+            "ForceIntegrity": mit_raw.get("ForceIntegrity"),
+        }
+        if h:
+            mit_summary = " | ".join(
+                f"{k}={'ON' if mit_map[k] else ('OFF' if mit_map[k] is False else '-')}"
+                for k in ("ASLR", "DEP", "CFG", "ForceIntegrity")
+            )
+        else:
+            mit_summary = "-"
+
+        proxy_set: List[str] = []
+        for p_item in stats.get("crack_proxy_dlls") or []:
+            if str(p_item) not in proxy_set:
+                proxy_set.append(str(p_item))
+        if file_path and os.path.basename(file_path).lower() in CRACK_PROXY_DLL_NAMES:
+            bn = os.path.basename(file_path)
+            if bn not in proxy_set:
+                proxy_set.append(bn)
+        for f_item in folder.get("files") or []:
+            bn = os.path.basename(str(f_item.get("file_name") or f_item.get("rel_path") or "")).lower()
+            if bn in CRACK_PROXY_DLL_NAMES:
+                rel = str(f_item.get("rel_path") or f_item.get("file_name") or bn)
+                if rel not in proxy_set:
+                    proxy_set.append(rel)
+        deep_mods = ((sys_a.get("runtime_process_deep") or {}).get("loaded_modules_summary") or {}).get("crack_or_bypass_modules") or []
+        for dm in deep_mods:
+            mn = str(dm.get("module") or "")
+            if mn and mn not in proxy_set:
+                proxy_set.append(mn)
+
+        total_pes = int(stats.get("pe_files_scanned", 1 if s else 0) or 0)
+        if "unsigned_pe_count" in stats:
+            unsigned_pes = int(stats.get("unsigned_pe_count", 0) or 0)
+        elif h:
+            unsigned_pes = 0 if h.get("authenticode_valid") else 1
+        else:
+            unsigned_pes = 0
+
+        return {
+            "target_game_or_folder": folder_path or file_path or "-",
+            "focused_exe_name": os.path.basename(file_path) if file_path else "-",
+            "focused_exe_path": file_path or "-",
+            "focused_exe_size_bytes": size_bytes,
+            "focused_exe_size_mb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0.0,
+            "compile_timestamp_utc": str(h.get("timestamp_utc") or "-"),
+            "authenticode_status": str(h.get("signature_status") or "-"),
+            "authenticode_signer": str(h.get("signer_subject") or "None"),
+            "overall_entropy": float(s.get("overall_entropy", 0.0) or 0.0) if s else 0.0,
+            "rwx_section_count": len(rwx_secs),
+            "rwx_section_total_bytes": rwx_bytes,
+            "rwx_section_total_mb": round(rwx_bytes / (1024 * 1024), 2) if rwx_bytes else 0.0,
+            "exploit_mitigations": mit_map,
+            "exploit_mitigations_summary": mit_summary,
+            "total_pes_scanned": total_pes,
+            "unsigned_pes_count": unsigned_pes,
+            "detected_proxy_dlls": proxy_set,
+        }
+
+    @classmethod
+    def build_export_payload(
+        cls,
+        single_report: Optional[Dict[str, Any]] = None,
+        folder_report: Optional[Dict[str, Any]] = None,
+        custody: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Build a complete, privacy-sanitized JSON payload with snapshot and 3-way attribution."""
+        payload: Dict[str, Any] = dict(single_report or {})
+        if custody:
+            payload["custody"] = dict(custody)
+        if folder_report is not None:
+            payload["folder_triage"] = folder_report
+
+        s = payload.get("static") or {}
+        h = payload.get("headers") or {}
+        p = payload.get("pesieve") or {}
+        sys_a = payload.get("system_audit") or {}
+        iocs = payload.get("string_iocs") or {}
+
+        if isinstance(p, dict) and p and not p.get("failure_classification"):
+            p = dict(p)
+            p["failure_classification"] = cls.classify_pesieve_result(p)
+            payload["pesieve"] = p
+
+        if isinstance(sys_a, dict) and sys_a and not sys_a.get("registry_classification"):
+            sys_a = dict(sys_a)
+            tpath = str(s.get("file_path") or (folder_report or {}).get("folder_path") or "")
+            sys_a["registry_classification"] = classify_startup_and_defender_entries(
+                sys_a.get("registry_persistence"), target_path=tpath
+            )
+            payload["system_audit"] = sys_a
+
+        three_way = cls.build_three_way_attribution(
+            s, h, pesieve_data=p or None, system_data=sys_a or None, folder_report=folder_report, string_iocs=iocs or None
+        )
+        if isinstance(payload.get("drm_vs_malware"), dict):
+            drm_copy = dict(payload["drm_vs_malware"])
+            drm_copy["three_way_attribution"] = three_way
+            payload["drm_vs_malware"] = drm_copy
+        payload["three_way_attribution"] = three_way
+        payload["binary_snapshot"] = cls.build_binary_snapshot_table(payload, folder_report)
+        payload["research_continuity"] = cls.build_research_continuity_summary(payload, folder_report)
+        return sanitize_username_paths(payload)
+
+    @staticmethod
     def build_drm_vs_malware_matrix(
         static_data: Dict[str, Any],
         header_data: Dict[str, Any],
         pesieve_data: Optional[Dict[str, Any]] = None,
         system_data: Optional[Dict[str, Any]] = None,
+        folder_report: Optional[Dict[str, Any]] = None,
+        string_iocs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         sections = static_data.get("sections", []) if static_data else []
         die_prots = static_data.get("die_protections", []) if static_data else []
@@ -1592,6 +2030,15 @@ class BinarySecurityAuditor:
                 "VERIFIED CLEAN / LOW ANOMALY: Signed or clean profile with no heavy DRM VM sections and zero verified threats."
             )
 
+        three_way_attribution = BinarySecurityAuditor.build_three_way_attribution(
+            static_data=static_data,
+            header_data=header_data,
+            pesieve_data=pesieve_data,
+            system_data=system_data,
+            folder_report=folder_report,
+            string_iocs=string_iocs,
+        )
+
         return {
             "drm_confidence_score": drm_score,
             "malware_risk_score": malware_score,
@@ -1600,8 +2047,10 @@ class BinarySecurityAuditor:
             "plain_summary": plain_summary,
             "drm_indicators": drm_notes or ["No heavy DRM virtualization signatures detected."],
             "malware_indicators": malware_notes or ["No verified malicious threats detected (heuristics calibrated against false positives)."],
+            "three_way_attribution": three_way_attribution,
             "high_entropy_sections": high_ent_secs,
             "pesieve_status": ps_status or "not_run",
+            "pesieve_failure_classification": BinarySecurityAuditor.classify_pesieve_result(pesieve_data),
             "denuvo_residual_blocks_mb": gt75_mb,
             "validation_ledger": val_ledger,
             "binary_identity": deep_res["binary_identity"],
@@ -1713,6 +2162,8 @@ class BinarySecurityAuditor:
             },
             "ring3_runtime_audit": {
                 "pesieve_status": ps_status,
+                "pesieve_failure_classification": BinarySecurityAuditor.classify_pesieve_result(p),
+                "pesieve_scan_duration_seconds": p.get("scan_duration_seconds") if isinstance(p, dict) else None,
                 "pesieve_total_scanned": int(ps_scanned.get("total", 0) or 0) if isinstance(ps_scanned, dict) else 0,
                 "pesieve_patched": int(ps_mod.get("patched", 0) or 0) if isinstance(ps_mod, dict) else 0,
                 "pesieve_replaced": int(ps_mod.get("replaced", 0) or 0) if isinstance(ps_mod, dict) else 0,
@@ -1728,6 +2179,7 @@ class BinarySecurityAuditor:
             "ring_minus1_hypervisor_and_drivers": {
                 "posture_verdict": posture.get("posture_verdict", "UNKNOWN"),
                 "secure_boot_enabled": posture.get("secure_boot_enabled"),
+                "secure_boot_source": posture.get("secure_boot_source", "Unavailable"),
                 "hvci_memory_integrity_enabled": posture.get("hvci_memory_integrity_enabled"),
                 "vbs_enabled": posture.get("vbs_enabled"),
                 "testsigning_enabled": posture.get("testsigning_enabled", False),
@@ -1735,6 +2187,7 @@ class BinarySecurityAuditor:
                 "system_start_options": posture.get("system_start_options", ""),
                 "hypervisor_bypass_warnings": posture.get("hypervisor_bypass_warnings", []),
                 "total_running_drivers": k_drv.get("total_loaded_drivers", 0),
+                "anti_cheat_drivers": k_drv.get("anti_cheat_drivers", []),
                 "outside_system32_drivers": k_drv.get("outside_system32_drivers", []),
                 "unsigned_or_tampered_drivers": k_drv.get("unsigned_or_tampered_drivers", []),
                 "hypervisor_suspect_drivers": k_drv.get("hypervisor_suspect_drivers", []),

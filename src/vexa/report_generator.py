@@ -3,14 +3,25 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from vexa.win_forensics import classify_startup_and_defender_entries, sanitize_username_paths
+
 
 def _extract_pesieve_metrics(pesieve_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Normalize PE-sieve summary counters and preserve incomplete/timeout status accurately."""
+    """Normalize PE-sieve summary counters and preserve incomplete/timeout/access-denied status accurately."""
     if not isinstance(pesieve_data, dict) or not pesieve_data:
         return {}
     status = str(pesieve_data.get("status", "unknown"))
     scan_profile = str(pesieve_data.get("scan_profile", "-"))
     message = str(pesieve_data.get("message", ""))
+    duration_s = pesieve_data.get("scan_duration_seconds")
+    timeout_lim = pesieve_data.get("timeout_limit_seconds")
+    try:
+        from vexa.sec_auditor_core import BinarySecurityAuditor
+
+        failure_class = BinarySecurityAuditor.classify_pesieve_result(pesieve_data)
+    except Exception:
+        failure_class = str(pesieve_data.get("failure_classification") or status)
+
     rep = pesieve_data.get("report", {})
     if not isinstance(rep, dict):
         rep = {}
@@ -22,15 +33,20 @@ def _extract_pesieve_metrics(pesieve_data: Optional[Dict[str, Any]]) -> Dict[str
     total_scanned = int(scanned.get("total", 0) or 0) if has_data else 0
     modified_total = int(mod.get("total", 0) or 0) if has_data else 0
 
-    if status in ("timeout", "error", "missing_binary") and not has_data:
-        summary_badge = f"{status.upper()} (SCAN INCOMPLETE)"
+    if status == "access_denied" or "Access Denied" in failure_class:
+        summary_badge = failure_class
+    elif status in ("timeout", "error", "missing_binary") and not has_data:
+        summary_badge = f"{status.upper()} ({failure_class})"
     elif status == "ok_partial_timeout":
-        summary_badge = f"PARTIAL {modified_total}/{total_scanned} modified (timeout)"
+        summary_badge = f"PARTIAL {modified_total}/{total_scanned} modified ({failure_class})"
     else:
-        summary_badge = f"{modified_total}/{total_scanned} modified"
+        summary_badge = f"{modified_total}/{total_scanned} modified ({failure_class})"
 
     return {
         "status": status,
+        "failure_classification": failure_class,
+        "scan_duration_seconds": duration_s,
+        "timeout_limit_seconds": timeout_lim,
         "scan_profile": scan_profile,
         "message": message,
         "has_report_data": has_data,
@@ -77,6 +93,29 @@ def _get_research_continuity(
         return BinarySecurityAuditor.build_research_continuity_summary(single_report, folder_report)
     except Exception:
         return {}
+
+
+def _get_snapshot_and_attribution(
+    single_report: Optional[Dict[str, Any]],
+    folder_report: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Build Binary & Directory Snapshot Table and Three-Way Heuristic Attribution cleanly."""
+    try:
+        from vexa.sec_auditor_core import BinarySecurityAuditor
+
+        s_rep = single_report or {}
+        snap = BinarySecurityAuditor.build_binary_snapshot_table(s_rep, folder_report)
+        attr = BinarySecurityAuditor.build_three_way_attribution(
+            s_rep.get("static"),
+            s_rep.get("headers"),
+            pesieve_data=s_rep.get("pesieve"),
+            system_data=s_rep.get("system_audit"),
+            folder_report=folder_report,
+            string_iocs=s_rep.get("string_iocs"),
+        )
+        return snap, attr
+    except Exception:
+        return {}, {}
 
 
 def format_die_summary(die_scan: Optional[Dict[str, Any]]) -> str:
@@ -482,10 +521,11 @@ def generate_markdown_report(
     folder_report: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Generate comprehensive, structured Markdown forensic documentation for beginners and professionals."""
-    single_report = single_report or {}
-    folder_report = folder_report or {}
+    single_report = sanitize_username_paths(single_report or {})
+    folder_report = sanitize_username_paths(folder_report or {})
     now_utc = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     tier_key, headline, plain_answer = _derive_overall_banner(single_report, folder_report)
+    snapshot, three_way = _get_snapshot_and_attribution(single_report, folder_report)
 
     lines: List[str] = [
         "# VEXA // Laporan Forensik & Triage Keamanan Game / Binary",
@@ -497,6 +537,47 @@ def generate_markdown_report(
         lines.append(f"- **Target Folder**: `{folder_report['folder_path']}`")
     if single_report.get("static", {}).get("file_path"):
         lines.append(f"- **Focused PE Binary**: `{single_report['static']['file_path']}`")
+
+    if snapshot:
+        proxy_str = ", ".join(snapshot.get("detected_proxy_dlls") or []) or "None"
+        lines.extend([
+            "",
+            "---",
+            "",
+            "## Binary & Directory Snapshot Table (IEEE Research Summary)",
+            "",
+            "| Metric | Value |",
+            "| :--- | :--- |",
+            f"| **Target Game / Folder** | `{_md_cell(snapshot.get('target_game_or_folder', '-'))}` |",
+            f"| **Focused EXE Size** | `{int(snapshot.get('focused_exe_size_bytes', 0) or 0):,} B` (`{snapshot.get('focused_exe_size_mb', 0.0)} MB`) |",
+            f"| **Compile Timestamp (UTC)** | `{_md_cell(snapshot.get('compile_timestamp_utc', '-'))}` |",
+            f"| **Authenticode Signer & Status** | `{_md_cell(snapshot.get('authenticode_status', '-'))}` (`{_md_cell(snapshot.get('authenticode_signer', 'None'))}`) |",
+            f"| **Overall Entropy** | `{snapshot.get('overall_entropy', 0.0)} / 8.0` |",
+            f"| **RWX Section Count & Total Size** | `{snapshot.get('rwx_section_count', 0)}` section(s) / `{int(snapshot.get('rwx_section_total_bytes', 0) or 0):,} B` (`{snapshot.get('rwx_section_total_mb', 0.0)} MB`) |",
+            f"| **Exploit Mitigations** | `{_md_cell(snapshot.get('exploit_mitigations_summary', '-'))}` |",
+            f"| **Total PEs vs. Unsigned PEs** | `{snapshot.get('total_pes_scanned', 0)}` total / `{snapshot.get('unsigned_pes_count', 0)}` unsigned |",
+            f"| **Detected Proxy DLLs** | `{_md_cell(proxy_str)}` |",
+        ])
+
+    if three_way:
+        cat_drm = three_way.get("commercial_anti_tamper_traits") or {}
+        cat_crack = three_way.get("crack_bypass_regressions") or {}
+        cat_mal = three_way.get("true_malware_iocs") or {}
+        lines.extend([
+            "",
+            "## Three-Way Heuristic Attribution Breakdown",
+            f"- **Dominant Attribution**: `{three_way.get('dominant_attribution', '-')}`",
+            f"- **1. Commercial Anti-Tamper Traits (`{cat_drm.get('count', 0)}` hits)**:",
+        ])
+        for item in cat_drm.get("items") or []:
+            lines.append(f"  - {item}")
+        lines.append(f"- **2. Crack / Bypass Security Regressions (`{cat_crack.get('count', 0)}` hits)**:")
+        for item in cat_crack.get("items") or []:
+            lines.append(f"  - {item}")
+        lines.append(f"- **3. True Malware / Host Compromise IOCs (`{cat_mal.get('count', 0)}` hits)**:")
+        for item in cat_mal.get("items") or []:
+            lines.append(f"  - {item}")
+
     lines.extend(["", "---", "", "## 1. Ringkasan Eksekutif & Penjelasan Pemula (Beginner Guide)", ""])
     lines.append(f"> **Kesimpulan Cepat ({tier_key}):** {plain_answer}")
     lines.append("")
@@ -725,9 +806,13 @@ def generate_markdown_report(
 
         if p:
             ps_m = _extract_pesieve_metrics(p)
+            dur_val = ps_m.get("scan_duration_seconds")
+            lim_val = ps_m.get("timeout_limit_seconds") or 150
+            dur_txt = f"{dur_val}s / {lim_val}s limit" if dur_val is not None else f"- / {lim_val}s limit"
             lines.extend([
                 "### [Lapis 3] PE-sieve Live Memory Scan (Ring 3)",
-                f"- **Status**: `{p.get('status', '-')}` | **Profile**: `{p.get('scan_profile', '-')}` | **ReturnCode**: `{p.get('returncode', '-')}`",
+                f"- **Status**: `{p.get('status', '-')}` | **Failure Classification**: `{ps_m.get('failure_classification', '-')}` | **Scan Duration**: `{dur_txt}`",
+                f"- **Profile**: `{p.get('scan_profile', '-')}` | **ReturnCode**: `{p.get('returncode', '-')}`",
                 f"- **Dump Directory**: `{p.get('dump_dir', '-')}`",
             ])
             if p.get("message"):
@@ -748,12 +833,14 @@ def generate_markdown_report(
             all_privs = [t["privilege"] for t in sys_a.get("token_privileges", []) if "privilege" in t]
             enabled_privs = [t["privilege"] for t in sys_a.get("token_privileges", []) if t.get("enabled")]
             reg_map = sys_a.get("registry_persistence", {})
-            reg_hits = [
-                f"{rk}:{vk}={vv}"
-                for rk, rvals in reg_map.items()
-                for vk, vv in (rvals or {}).items()
-                if vk != "_access"
-            ]
+            reg_cls = sys_a.get("registry_classification") or classify_startup_and_defender_entries(
+                reg_map, target_path=str(s.get("file_path") or folder_report.get("folder_path") or "")
+            )
+            susp_start = reg_cls.get("suspicious_or_game_related_startup") or []
+            benign_start = reg_cls.get("benign_standard_startup") or []
+            susp_excl = reg_cls.get("game_or_suspicious_defender_exclusions") or []
+            other_excl = reg_cls.get("other_defender_exclusions") or []
+
             conns = sys_a.get("network_connections", [])
             ext_conns = sys_a.get("external_connections", [])
             posture = sys_a.get("security_posture") or {}
@@ -764,30 +851,38 @@ def generate_markdown_report(
             p_ctx = deep.get("process_context") or {}
 
             lines.extend([
-                "### [Lapis 4] OS Token, Ring-3 Live Modules/RWX, Ring-1 Drivers & Security Posture",
+                "### [Lapis 4] OS Token, Ring-3 Live Modules/RWX, Windows Security Posture & Active Drivers",
                 f"- **Token Integrity Level**: `{sys_a.get('token_integrity_level', '-')}`",
                 f"- **Token Privileges**: `{len(enabled_privs)} enabled / {len(all_privs)} total` ({enabled_privs or ['Standard non-elevated / none enabled']})",
                 f"- **Active INET Connections**: `{len(conns)}` Total (`{len(ext_conns)}` External Public IP, `{len(conns) - len(ext_conns)}` Local/LAN)",
                 f"- **Suspicious Open Files (Temp/AppData/ProgramData)**: `{len(sys_a.get('suspicious_open_files', []))}`",
                 f"- **Windows Hosts File Overrides**: `{len(sys_a.get('hosts_file_entries', []))}` entries",
-                f"- **Registry Run / Defender Exclusions Found**: `{len(reg_hits)}` items across `{list(reg_map.keys())}`",
             ])
+            lines.append("#### Windows Security Posture & Active Drivers")
             if posture:
                 lines.append(
-                    f"- **Windows Security Posture**: Verdict=`{posture.get('posture_verdict', '-')}` | "
-                    f"SecureBoot=`{posture.get('secure_boot_enabled')}` | HVCI_MemoryIntegrity=`{posture.get('hvci_memory_integrity_enabled')}` | "
-                    f"VBS=`{posture.get('vbs_enabled')}` | TestSigning=`{posture.get('testsigning_enabled')}` | "
-                    f"NoIntegrityChecks=`{posture.get('nointegritychecks_enabled')}`"
+                    f"- **Posture Verdict**: `{posture.get('posture_verdict', '-')}` | "
+                    f"**Secure Boot**: `{posture.get('secure_boot_status', posture.get('secure_boot_enabled'))}` (Source: `{posture.get('secure_boot_source', '-')}`) | "
+                    f"**VBS**: `{posture.get('vbs_status', posture.get('vbs_enabled'))}` | "
+                    f"**HVCI / Memory Integrity**: `{posture.get('hvci_status', posture.get('hvci_memory_integrity_enabled'))}` | "
+                    f"TestSigning=`{posture.get('testsigning_enabled')}` | NoIntegrityChecks=`{posture.get('nointegritychecks_enabled')}`"
                 )
                 if posture.get("hypervisor_bypass_warnings"):
                     lines.append(f"- **Posture Warnings**: `{'; '.join(posture['hypervisor_bypass_warnings'])}`")
             if k_drv:
+                ac_drvs = k_drv.get("anti_cheat_drivers") or []
                 lines.append(
                     f"- **Ring-1 / Active Drivers (.sys)**: `{k_drv.get('total_loaded_drivers', 0)}` active "
-                    f"(Method: `{k_drv.get('enumeration_method', '-')}`, OutsideWindows=`{len(k_drv.get('outside_system32_drivers', []))}`, "
+                    f"(Method: `{k_drv.get('enumeration_method', '-')}`, AntiCheat=`{len(ac_drvs)}`, "
+                    f"OutsideWindows=`{len(k_drv.get('outside_system32_drivers', []))}`, "
                     f"3rdPartyStore=`{len(k_drv.get('third_party_or_store_drivers', []))}`, UnsignedOrTampered=`{len(k_drv.get('unsigned_or_tampered_drivers', []))}`, "
                     f"HypervisorKeyword=`{len(k_drv.get('hypervisor_suspect_drivers', []))}`)"
                 )
+                for acd in ac_drvs[:10]:
+                    lines.append(
+                        f"  - Anti-Cheat Driver `{acd.get('name', '-')}` (`{acd.get('anti_cheat_vendor', '-')}`) | "
+                        f"Sig=`{acd.get('signature_status', '-')}` | Signer=`{acd.get('signer') or '-'}` | Path=`{acd.get('path', '-')}`"
+                    )
                 for drv in (k_drv.get("sample_loaded_drivers") or [])[:12]:
                     lines.append(
                         f"  - Driver `{drv.get('name', '-')}` | Sig=`{drv.get('signature_status', '-')}` | Signer=`{drv.get('signer') or '-'}` | Path=`{drv.get('path', '-')}`"
@@ -817,8 +912,28 @@ def generate_markdown_report(
                     )
                 if deep.get("config_and_startup_handles"):
                     lines.append(f"- **Active Config/Log File Handles**: `{', '.join(deep['config_and_startup_handles'][:15])}`")
-            if reg_hits:
-                lines.append(f"- **Sample Registry Entries**: `{'; '.join(reg_hits[:10])}`")
+
+            lines.append("#### Startup & Defender Persistence Analysis (Sanitized & Noise-Filtered)")
+            lines.append(
+                f"- **Suspicious / Game-Path Startup Run Keys (`{len(susp_start)}`)**: "
+                + (
+                    "; ".join(f"{x.get('hive')}:{x.get('name')}={x.get('value')} [{x.get('reason')}]" for x in susp_start[:10])
+                    if susp_start else "None detected"
+                )
+            )
+            lines.append(
+                f"- **Game-Path / Broad Defender Exclusions (`{len(susp_excl)}`)**: "
+                + (
+                    "; ".join(f"{x.get('hive')}:{x.get('path')} [{x.get('reason')}]" for x in susp_excl[:10])
+                    if susp_excl else "None detected"
+                )
+            )
+            benign_names = ", ".join(x.get("name", "-") for x in benign_start[:12])
+            lines.append(
+                f"- **Benign Standard Startup Apps Filtered (`{len(benign_start)}`)**: `{benign_names or 'None'}` | "
+                f"**Other System Defender Exclusions**: `{len(other_excl)}`"
+            )
+
             if ext_conns:
                 conn_sample = ", ".join(f"{c['local']}->{c['remote']}({c['status']})" for c in ext_conns[:10])
                 lines.append(f"- **Sample External Public Sockets**: `{conn_sample}`")
@@ -856,7 +971,7 @@ def generate_markdown_report(
                 lines.append(f"{idx}. {step}")
             lines.append("")
 
-    return "\n".join(lines)
+    return sanitize_username_paths("\n".join(lines))
 
 
 def _badge_class(tier: str) -> str:
@@ -872,10 +987,11 @@ def generate_html_report(
     folder_report: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render an offline, XSS-safe Swiss-Brutalist HTML forensic report for beginners & pros."""
-    single_report = single_report or {}
-    folder_report = folder_report or {}
+    single_report = sanitize_username_paths(single_report or {})
+    folder_report = sanitize_username_paths(folder_report or {})
     now_utc = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     tier_key, headline, plain_answer = _derive_overall_banner(single_report, folder_report)
+    snapshot, three_way = _get_snapshot_and_attribution(single_report, folder_report)
     esc = html.escape
 
     sections_html: List[str] = []
@@ -897,6 +1013,60 @@ def generate_html_report(
       <div class="callout">{esc(plain_answer)}</div>
     </section>
     """)
+
+    if snapshot:
+        proxy_txt = ", ".join(snapshot.get("detected_proxy_dlls") or []) or "None"
+        sections_html.append(f"""
+        <section class="card">
+          <h3>0A. BINARY &amp; DIRECTORY SNAPSHOT TABLE (IEEE RESEARCH COMPARISON)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Metric</th><th>Observed Value</th></tr></thead>
+              <tbody>
+                <tr><td><b>Target Game / Folder</b></td><td><code>{esc(str(snapshot.get('target_game_or_folder', '-')))}</code></td></tr>
+                <tr><td><b>Focused EXE Size</b></td><td><code>{int(snapshot.get('focused_exe_size_bytes', 0) or 0):,} B</code> (<b>{snapshot.get('focused_exe_size_mb', 0.0)} MB</b>)</td></tr>
+                <tr><td><b>Compile Timestamp (UTC)</b></td><td><code>{esc(str(snapshot.get('compile_timestamp_utc', '-')))}</code></td></tr>
+                <tr><td><b>Authenticode Signer &amp; Status</b></td><td><b>{esc(str(snapshot.get('authenticode_status', '-')))}</b> (<code>{esc(str(snapshot.get('authenticode_signer', 'None')))}</code>)</td></tr>
+                <tr><td><b>Overall Entropy</b></td><td><code>{snapshot.get('overall_entropy', 0.0)} / 8.0</code></td></tr>
+                <tr><td><b>RWX Section Count &amp; Total Size</b></td><td><b>{snapshot.get('rwx_section_count', 0)}</b> section(s) / <code>{int(snapshot.get('rwx_section_total_bytes', 0) or 0):,} B</code> ({snapshot.get('rwx_section_total_mb', 0.0)} MB)</td></tr>
+                <tr><td><b>Exploit Mitigations</b></td><td><code>{esc(str(snapshot.get('exploit_mitigations_summary', '-')))}</code></td></tr>
+                <tr><td><b>Total PEs vs. Unsigned PEs</b></td><td><b>{snapshot.get('total_pes_scanned', 0)}</b> total / <b class='warn-txt'>{snapshot.get('unsigned_pes_count', 0)}</b> unsigned</td></tr>
+                <tr><td><b>Detected Proxy DLLs</b></td><td><code>{esc(proxy_txt)}</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        """)
+
+    if three_way:
+        cat_drm = three_way.get("commercial_anti_tamper_traits") or {}
+        cat_crack = three_way.get("crack_bypass_regressions") or {}
+        cat_mal = three_way.get("true_malware_iocs") or {}
+        drm_li = "".join(f"<li>{esc(str(x))}</li>" for x in (cat_drm.get("items") or []))
+        crack_li = "".join(f"<li>{esc(str(x))}</li>" for x in (cat_crack.get("items") or []))
+        mal_li = "".join(f"<li>{esc(str(x))}</li>" for x in (cat_mal.get("items") or []))
+        sections_html.append(f"""
+        <section class="card">
+          <div class="row-between">
+            <h3>0B. THREE-WAY HEURISTIC ATTRIBUTION BREAKDOWN</h3>
+            <span class="badge {_badge_class('HIGH' if cat_mal.get('has_hits') else ('REVIEW' if cat_crack.get('has_hits') else 'CLEAN'))}">{esc(str(three_way.get('dominant_attribution', '-')))}</span>
+          </div>
+          <div class="grid-3">
+            <div class="subcard">
+              <h4>1. Commercial Anti-Tamper Traits ({cat_drm.get('count', 0)})</h4>
+              <ul>{drm_li}</ul>
+            </div>
+            <div class="subcard">
+              <h4 class='warn-txt'>2. Crack / Bypass Regressions ({cat_crack.get('count', 0)})</h4>
+              <ul>{crack_li}</ul>
+            </div>
+            <div class="subcard">
+              <h4 class='danger-txt'>3. True Malware / Host IOCs ({cat_mal.get('count', 0)})</h4>
+              <ul>{mal_li}</ul>
+            </div>
+          </div>
+        </section>
+        """)
 
     sections_html.append("""
     <section class="card">
@@ -1031,9 +1201,16 @@ def generate_html_report(
                 f" (Patched:{ps_m['patched']} Replaced:{ps_m['replaced']} ImplantPE:{ps_m['implanted_pe']} Shc:{ps_m['implanted_shc']})"
                 if ps_m.get("has_report_data") else ""
             )
-            ps_cls = "warn-txt" if ps_m.get("status") in ("timeout", "ok_partial_timeout", "error") else ""
+            ps_cls = (
+                "danger-txt"
+                if (ps_m.get("status") == "access_denied" or "Access Denied" in str(ps_m.get("failure_classification", "")))
+                else ("warn-txt" if ps_m.get("status") in ("timeout", "ok_partial_timeout", "error") else "")
+            )
+            dur_val = ps_m.get("scan_duration_seconds")
+            lim_val = ps_m.get("timeout_limit_seconds") or 150
+            dur_span = f" [{dur_val}s / {lim_val}s]" if dur_val is not None else ""
             runtime_bits.append(
-                f"<span>PE-SIEVE: <b class='{ps_cls}'>{esc(ps_m['summary_badge'])}</b>{esc(ps_extra)}</span>"
+                f"<span>PE-SIEVE: <b class='{ps_cls}'>{esc(ps_m['summary_badge'])}</b>{esc(dur_span)}{esc(ps_extra)}</span>"
             )
             if ps_m.get("message") and ps_m.get("status") != "ok":
                 runtime_bits.append(
@@ -1051,6 +1228,20 @@ def generate_html_report(
             deep = sys_a.get("runtime_process_deep") or {}
             mods_s = deep.get("loaded_modules_summary") or {}
             rwx_s = deep.get("rwx_memory_summary") or {}
+            reg_cls = sys_a.get("registry_classification") or classify_startup_and_defender_entries(
+                sys_a.get("registry_persistence"), target_path=str(s.get("file_path") or folder_report.get("folder_path") or "")
+            )
+            susp_start = reg_cls.get("suspicious_or_game_related_startup") or []
+            benign_start = reg_cls.get("benign_standard_startup") or []
+            susp_excl = reg_cls.get("game_or_suspicious_defender_exclusions") or []
+            other_excl = reg_cls.get("other_defender_exclusions") or []
+            ac_drvs = k_drv.get("anti_cheat_drivers") or []
+
+            ac_items = "".join(
+                f"<li><b>{esc(str(a.get('anti_cheat_vendor', 'Anti-Cheat')))}</b>: <code>{esc(str(a.get('name', '-')))}</code> "
+                f"[{esc(str(a.get('signature_status', '-')))}] - <code>{esc(str(a.get('path', '-')))}</code></li>"
+                for a in ac_drvs[:8]
+            )
             drv_items = "".join(
                 f"<li><code>{esc(d.get('name', '-'))}</code> [{esc(d.get('signature_status', '-'))}] "
                 f"<span class='muted'>{esc(d.get('signer') or '-')}</span> - <code>{esc(d.get('path', '-'))}</code></li>"
@@ -1067,6 +1258,17 @@ def generate_html_report(
                 for r in (rwx_s.get("top_rwx_regions") or [])[:8]
             )
             posture_warns = "".join(f"<li class='warn-txt'>{esc(w)}</li>" for w in (posture.get("hypervisor_bypass_warnings") or []))
+            susp_start_li = "".join(
+                f"<li class='warn-txt'><code>{esc(str(x.get('hive')))}:{esc(str(x.get('name')))}</code> = "
+                f"<code>{esc(str(x.get('value')))}</code> [{esc(str(x.get('reason')))}]</li>"
+                for x in susp_start[:8]
+            )
+            susp_excl_li = "".join(
+                f"<li class='danger-txt'><code>{esc(str(x.get('hive')))}</code>: <code>{esc(str(x.get('path')))}</code> [{esc(str(x.get('reason')))}]</li>"
+                for x in susp_excl[:8]
+            )
+            benign_names = ", ".join(str(x.get("name", "-")) for x in benign_start[:10]) or "None"
+
             deep_cards_html.append(f"""
             <div class="grid-2" style="margin-top:12px;">
               <div class="subcard">
@@ -1081,16 +1283,28 @@ def generate_html_report(
                 {f"<ul>{rwx_items}</ul>" if rwx_items else ""}
               </div>
               <div class="subcard">
-                <h4>Ring-1 Active Drivers (.sys) &amp; Security Posture</h4>
+                <h4>Windows Security Posture &amp; Active Drivers (.sys)</h4>
                 <ul>
                   <li><b>Posture Verdict</b>: <code>{esc(str(posture.get('posture_verdict', '-')))}</code></li>
-                  <li><b>Secure Boot / HVCI / VBS</b>: SB=<code>{esc(str(posture.get('secure_boot_enabled')))}</code> | HVCI=<code>{esc(str(posture.get('hvci_memory_integrity_enabled')))}</code> | VBS=<code>{esc(str(posture.get('vbs_enabled')))}</code></li>
+                  <li><b>Secure Boot</b>: <code>{esc(str(posture.get('secure_boot_status', posture.get('secure_boot_enabled'))))}</code> ({esc(str(posture.get('secure_boot_source', '-')))})</li>
+                  <li><b>HVCI / VBS</b>: HVCI=<code>{esc(str(posture.get('hvci_status', posture.get('hvci_memory_integrity_enabled'))))}</code> | VBS=<code>{esc(str(posture.get('vbs_status', posture.get('vbs_enabled'))))}</code></li>
                   <li><b>TestSigning / NoIntegrityChecks</b>: TS=<code>{esc(str(posture.get('testsigning_enabled')))}</code> | NoDSE=<code>{esc(str(posture.get('nointegritychecks_enabled')))}</code></li>
-                  <li><b>Running Drivers</b>: <b>{k_drv.get('total_loaded_drivers', 0)}</b> ({esc(str(k_drv.get('enumeration_method', '-')))}) | OutsideWin=<b>{len(k_drv.get('outside_system32_drivers', []))}</b> | 3rdParty=<b>{len(k_drv.get('third_party_or_store_drivers', []))}</b> | Unsigned=<b>{len(k_drv.get('unsigned_or_tampered_drivers', []))}</b></li>
+                  <li><b>Running Drivers</b>: <b>{k_drv.get('total_loaded_drivers', 0)}</b> ({esc(str(k_drv.get('enumeration_method', '-')))}) | AntiCheat=<b>{len(ac_drvs)}</b> | OutsideWin=<b>{len(k_drv.get('outside_system32_drivers', []))}</b> | Unsigned=<b>{len(k_drv.get('unsigned_or_tampered_drivers', []))}</b></li>
                   {posture_warns}
                 </ul>
+                {f"<h5>Active Anti-Cheat Kernel Drivers</h5><ul>{ac_items}</ul>" if ac_items else ""}
                 {f"<ul>{drv_items}</ul>" if drv_items else ""}
               </div>
+            </div>
+            <div class="subcard" style="margin-top:12px;">
+              <h4>Startup &amp; Defender Persistence (Sanitized &amp; Noise-Filtered)</h4>
+              <ul>
+                <li><b>Suspicious / Game-Path Startup Keys</b>: <b>{len(susp_start)}</b></li>
+                {susp_start_li}
+                <li><b>Game-Path / Broad Defender Exclusions</b>: <b>{len(susp_excl)}</b></li>
+                {susp_excl_li}
+                <li><b>Benign Standard Startup Filtered ({len(benign_start)})</b>: <code>{esc(benign_names)}</code> | Other System Exclusions: <b>{len(other_excl)}</b></li>
+              </ul>
             </div>
             """)
 
@@ -1173,7 +1387,7 @@ def generate_html_report(
         </section>
         """)
 
-    return f"""<!DOCTYPE html>
+    html_body = f"""<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
@@ -1192,6 +1406,7 @@ def generate_html_report(
     .verdict-card h2 {{ margin:10px 0 8px 0; font-size:16px; }}
     .callout {{ margin-top:10px; padding:10px 12px; background:var(--elev); border-left:3px solid var(--lime); }}
     .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:12px; }}
+    .grid-3 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }}
     .row-between {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }}
     .stats-bar {{ display:flex; flex-wrap:wrap; gap:14px; background:var(--elev); border:1px solid var(--bdr); padding:8px 12px; margin-bottom:12px; }}
     .badge {{ display:inline-block; padding:2px 8px; font-weight:700; font-size:11px; border:1px solid; }}
@@ -1223,6 +1438,7 @@ def generate_html_report(
 </body>
 </html>
 """
+    return sanitize_username_paths(html_body)
 
 
 def export_documentation_bundle(

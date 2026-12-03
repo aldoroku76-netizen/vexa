@@ -81,12 +81,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"InvalidPEFormatError: {exc}", file=sys.stderr)
             return 2
 
-        sys_res = BinarySecurityAuditor.audit_system_and_token(args.pid)
+        sys_res = BinarySecurityAuditor.audit_system_and_token(args.pid, target_path=args.pe or "")
+        iocs_res = extract_strings_and_iocs(args.pe, sections=static_res.get("sections"))
         matrix_res = BinarySecurityAuditor.build_drm_vs_malware_matrix(
             static_res,
             hdr_res,
             pesieve_res if args.pid else None,
             sys_res,
+            string_iocs=iocs_res,
         )
         mitre_res = map_to_mitre_attack(
             static_res,
@@ -94,7 +96,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pesieve_res if args.pid else None,
             sys_res,
         )
-        iocs_res = extract_strings_and_iocs(args.pe, sections=static_res.get("sections"))
         findings_res = explain_forensic_findings(
             static_res,
             hdr_res,
@@ -123,13 +124,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             deep_die=bool(args.deep_die),
         )
 
-    payload: Dict[str, Any] = dict(single_report or {})
-    if folder_report is not None:
-        payload["folder_triage"] = folder_report
-    payload["research_continuity"] = BinarySecurityAuditor.build_research_continuity_summary(
-        single_report,
-        folder_report,
-    )
+    payload = BinarySecurityAuditor.build_export_payload(single_report, folder_report)
 
     out_json = args.out or args.json
     if out_json:
@@ -142,7 +137,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         md_path, html_path = export_documentation_bundle(
             args.report,
-            single_report=single_report,
+            single_report=payload if single_report else None,
             folder_report=folder_report,
         )
         print(f"[OK] Documentation bundle written to {md_path} and {html_path}")

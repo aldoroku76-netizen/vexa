@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pefile
 
 from vexa.core.evidence_explainer import explain_forensic_findings
+from vexa.core.memory_scanner import run_pesieve_command
 from vexa.core.orchestrator import ENGINE_SPECS, resolve_engine
 from vexa.core.string_ioc_extractor import extract_strings_and_iocs
 
@@ -372,30 +373,17 @@ def dynamic_unpack_and_reaudit(pid: int) -> Dict[str, Any]:
     if not isinstance(pid, int) or pid <= 0:
         return {"ok": False, "message": "PID must be a positive integer (> 0)."}
 
-    pesieve_exe = resolve_engine("pe-sieve64")
-    if not pesieve_exe or not os.path.isfile(pesieve_exe):
-        return {
-            "ok": False,
-            "missing": True,
-            "engine": "pe-sieve64",
-            "message": "pe-sieve64.exe not found in bin/. Locate executable or download from hasherezade/pe-sieve releases.",
-            "release_url": ENGINE_SPECS["pe-sieve64"]["release_url"],
-        }
-
     stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
     dump_dir = get_quarantine_dir(f"pid_{pid}_{stamp}")
 
-    try:
-        proc = subprocess.run(
-            [pesieve_exe, "/pid", str(pid), "/dmode", "3", "/imp", "3", "/dir", dump_dir, "/json"],
-            cwd=os.path.dirname(pesieve_exe),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            creationflags=CREATE_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "message": f"pe-sieve64 timed out after 60s scanning PID {pid}."}
+    run_res = run_pesieve_command(
+        pid=pid,
+        dump_dir=dump_dir,
+        extra_args=["/dmode", "3", "/imp", "3", "/dir", dump_dir, "/json"],
+        timeout=60,
+    )
+    if not run_res.get("ok"):
+        return run_res
 
     dumped_payloads: List[Dict[str, Any]] = []
     scan_json: Dict[str, Any] = {}
@@ -427,7 +415,8 @@ def dynamic_unpack_and_reaudit(pid: int) -> Dict[str, Any]:
     return {
         "ok": True,
         "pid": pid,
-        "returncode": proc.returncode,
+        "returncode": run_res.get("returncode", 0),
+        "exe_used": run_res.get("exe_used", ""),
         "dump_dir": dump_dir,
         "scan_summary": scan_json.get("modified") if isinstance(scan_json, dict) else {},
         "dumped_payloads": dumped_payloads,

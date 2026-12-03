@@ -4,6 +4,7 @@ from ctypes import wintypes
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import threading
 import time
@@ -112,6 +113,169 @@ HYPERVISOR_SUSPECT_DRIVER_TOKENS = (
     "hyper", "hv", "vmm", "vmx", "svm", "bypass", "kdmap", "dbk",
     "iqvw", "rtcore", "ene", "winring", "gdrv", "amifldrv", "zam",
 )
+
+ANTI_CHEAT_DRIVER_SIGNATURES = (
+    ("eaanticheat", "EA Javelin Anti-Cheat"),
+    ("javelin", "EA Javelin Anti-Cheat"),
+    ("vgk", "Riot Vanguard"),
+    ("easyanticheat", "Easy Anti-Cheat"),
+    ("bedaisy", "BattlEye"),
+    ("randgrid", "Activision Ricochet"),
+    ("faceit", "FACEIT Anti-Cheat"),
+    ("mhyprot", "HoYoverse Anti-Cheat"),
+    ("hoyokprotect", "HoYoverse Anti-Cheat"),
+    ("xhunter", "XIGNCODE3"),
+    ("xigncode", "XIGNCODE3"),
+    ("npggnt", "nProtect GameGuard"),
+    ("gameguard", "nProtect GameGuard"),
+    ("ace-base", "Tencent ACE"),
+    ("ace-game", "Tencent ACE"),
+)
+
+_SYSTEM_USER_FOLDERS = {"public", "default", "default user", "all users", "<user>", "&lt;user&gt;"}
+_GENERIC_USERS_PATH_RE = re.compile(
+    r"([A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))([^\\/\r\n\"'<>|`()\[\],;]+)(?=(?:\\\\|\\|/|$|[\s\"'`,;\)\]\}<>]))",
+    re.IGNORECASE,
+)
+
+BENIGN_STARTUP_TOKENS = (
+    "onedrive", "discord", "steam", "epicgameslauncher", "securityhealth",
+    "rtkauduservice", "realtek", "microsoftedgeautolaunch", "msedge",
+    "spotify", "nvidia", "nvbackend", "igfx", "intel", "amd", "radeon",
+    "logitech", "lghub", "razer", "corsair", "icue", "steelseries",
+    "obs", "dropbox", "googledrive", "teams", "slack", "zoom",
+    "powertoys", "sharex", "riotclient", "eadesktop", "ea desktop",
+    "ubisoft", "battle.net", "gog galaxy", "itunes", "wallpaper32",
+    "wallpaper64", "translucenttb", "vanguard", "vgtray",
+)
+
+SUSPICIOUS_STARTUP_TOKENS = (
+    "powershell", "pwsh", "cmd.exe", "cmd /c", "wscript", "cscript",
+    "mshta", "rundll32", "regsvr32", "certutil", "bitsadmin",
+    "-enc", "-encodedcommand", "\\temp\\", "\\appdata\\roaming\\",
+    "\\programdata\\", "http://", "https://",
+)
+
+BROAD_OR_RISKY_EXCLUSION_TOKENS = (
+    "\\downloads", "\\temp", "\\appdata", "\\games", "\\desktop",
+)
+
+
+def _sanitize_user_string(text: str) -> str:
+    """Redact local Windows usernames inside C:\\Users\\<Username> paths without altering system folders."""
+    if not text or "users" not in text.lower():
+        return text
+
+    out = text
+    active_user = (os.environ.get("USERNAME") or "").strip()
+    if active_user and active_user.lower() not in _SYSTEM_USER_FOLDERS:
+        user_re = re.compile(
+            r"([A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))"
+            + re.escape(active_user)
+            + r"(?=(?:\\\\|\\|/|$|[\s\"'`,;\)\]\}<>]))",
+            re.IGNORECASE,
+        )
+        out = user_re.sub(r"\1<USER>", out)
+
+    def _repl_generic(match: re.Match[str]) -> str:
+        prefix, user_seg = match.group(1), match.group(2)
+        tail_low = out[match.start(2):].lower()
+        if user_seg.strip().lower() in _SYSTEM_USER_FOLDERS or tail_low.startswith("&lt;user&gt;"):
+            return match.group(0)
+        return f"{prefix}<USER>"
+
+    return _GENERIC_USERS_PATH_RE.sub(_repl_generic, out)
+
+
+def sanitize_username_paths(obj: Any) -> Any:
+    """Recursively redact local Windows usernames in strings, lists, tuples, and dicts (keys & values)."""
+    if isinstance(obj, str):
+        return _sanitize_user_string(obj)
+    if isinstance(obj, list):
+        return [sanitize_username_paths(item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(sanitize_username_paths(item) for item in obj)
+    if isinstance(obj, dict):
+        return {
+            (_sanitize_user_string(k) if isinstance(k, str) else k): sanitize_username_paths(v)
+            for k, v in obj.items()
+        }
+    return obj
+
+
+def classify_startup_and_defender_entries(
+    reg_map: Optional[Dict[str, Any]],
+    target_path: str = "",
+) -> Dict[str, Any]:
+    """Separate benign standard startup/Defender noise from suspicious or game-path persistence entries."""
+    reg_map = reg_map or {}
+    benign_startup: List[Dict[str, str]] = []
+    suspicious_startup: List[Dict[str, str]] = []
+    suspicious_exclusions: List[Dict[str, str]] = []
+    other_exclusions: List[Dict[str, str]] = []
+
+    target_tokens: List[str] = []
+    clean_target = (target_path or "").strip()
+    if clean_target:
+        norm_target = os.path.normpath(clean_target).lower()
+        target_dir = norm_target if os.path.isdir(clean_target) else os.path.dirname(norm_target)
+        for cand in (norm_target, target_dir, os.path.basename(target_dir)):
+            if cand and len(cand) >= 4 and cand not in target_tokens:
+                target_tokens.append(cand)
+
+    for hive_label in ("HKCU_Run", "HKLM_Run"):
+        entries = reg_map.get(hive_label) or {}
+        if not isinstance(entries, dict):
+            continue
+        for name, val in entries.items():
+            if name == "_access":
+                continue
+            val_str = str(val)
+            combined_low = f"{name} {val_str}".lower()
+            entry_obj = {"hive": hive_label, "name": str(name), "value": val_str}
+            if target_tokens and any(tok in combined_low for tok in target_tokens):
+                suspicious_startup.append({**entry_obj, "reason": "GAME_PATH_MATCH"})
+            elif any(tok in combined_low for tok in SUSPICIOUS_STARTUP_TOKENS):
+                suspicious_startup.append({**entry_obj, "reason": "SUSPICIOUS_CMD_OR_LOCATION"})
+            elif any(tok in combined_low for tok in BENIGN_STARTUP_TOKENS):
+                benign_startup.append({**entry_obj, "reason": "BENIGN_STANDARD_APP"})
+            else:
+                suspicious_startup.append({**entry_obj, "reason": "UNCLASSIFIED_STARTUP_REVIEW"})
+
+    for hive_label in ("Defender_Exclusions", "Defender_Active_Exclusions"):
+        entries = reg_map.get(hive_label) or {}
+        if not isinstance(entries, dict):
+            continue
+        for path_key, val in entries.items():
+            if path_key == "_access":
+                continue
+            key_str = str(path_key).strip()
+            key_low = key_str.lower()
+            norm_key = key_low.rstrip("\\/")
+            excl_obj = {"hive": hive_label, "path": key_str, "value": str(val)}
+            if target_tokens and any(tok in key_low for tok in target_tokens):
+                suspicious_exclusions.append({**excl_obj, "reason": "GAME_PATH_DEFENDER_EXCLUSION"})
+            elif (
+                (len(norm_key) <= 3 and norm_key.endswith(":"))
+                or norm_key.endswith(":\\users")
+                or any(tok in key_low for tok in BROAD_OR_RISKY_EXCLUSION_TOKENS)
+            ):
+                suspicious_exclusions.append({**excl_obj, "reason": "BROAD_OR_RISKY_EXCLUSION"})
+            else:
+                other_exclusions.append({**excl_obj, "reason": "OTHER_SYSTEM_EXCLUSION"})
+
+    return {
+        "benign_standard_startup": benign_startup,
+        "suspicious_or_game_related_startup": suspicious_startup,
+        "game_or_suspicious_defender_exclusions": suspicious_exclusions,
+        "other_defender_exclusions": other_exclusions,
+        "counts": {
+            "benign_startup": len(benign_startup),
+            "suspicious_or_game_startup": len(suspicious_startup),
+            "game_or_suspicious_exclusions": len(suspicious_exclusions),
+            "other_exclusions": len(other_exclusions),
+        },
+    }
 
 _WINTRUST_INIT_LOCK = threading.Lock()
 _WINTRUST_FUNCS_READY = False
@@ -452,12 +616,49 @@ def _read_reg_str(root: Any, subkey: str, value_name: str) -> Optional[str]:
         return None
 
 
+def _query_secure_boot_powershell() -> Optional[bool]:
+    """Query UEFI Secure Boot state via PowerShell Confirm-SecureBootUEFI with fast timeout."""
+    if os.name != "nt":
+        return None
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Confirm-SecureBootUEFI"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4,
+            creationflags=0x08000000,
+        )
+        if proc.returncode == 0:
+            val = proc.stdout.strip().lower()
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+    except Exception:
+        pass
+    return None
+
+
+def _bool_status_label(val: Optional[bool]) -> str:
+    if val is True:
+        return "ENABLED"
+    if val is False:
+        return "DISABLED"
+    return "UNKNOWN"
+
+
 def audit_windows_security_posture() -> Dict[str, Any]:
     """Inspect Windows Secure Boot, HVCI Memory Integrity, VBS, TestSigning, and CI posture."""
     posture: Dict[str, Any] = {
         "secure_boot_enabled": None,
+        "secure_boot_source": "Unavailable",
+        "secure_boot_status": "UNKNOWN",
         "hvci_memory_integrity_enabled": None,
+        "hvci_status": "UNKNOWN",
         "vbs_enabled": None,
+        "vbs_status": "UNKNOWN",
         "vulnerable_driver_blocklist": None,
         "system_start_options": "",
         "code_integrity_options_hex": "0x0",
@@ -471,7 +672,15 @@ def audit_windows_security_posture() -> Dict[str, Any]:
     if winreg is None:
         return posture
 
+    ps_sb = _query_secure_boot_powershell()
     sb = _read_reg_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled")
+    if ps_sb is not None:
+        posture["secure_boot_enabled"] = ps_sb
+        posture["secure_boot_source"] = "Confirm-SecureBootUEFI"
+    elif sb is not None:
+        posture["secure_boot_enabled"] = bool(sb)
+        posture["secure_boot_source"] = "Registry:UEFISecureBootEnabled"
+
     hvci = _read_reg_dword(
         winreg.HKEY_LOCAL_MACHINE,
         r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
@@ -481,9 +690,11 @@ def audit_windows_security_posture() -> Dict[str, Any]:
     blk = _read_reg_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Config", "VulnerableDriverBlocklistEnable")
     start_opts = _read_reg_str(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control", "SystemStartOptions") or ""
 
-    posture["secure_boot_enabled"] = None if sb is None else bool(sb)
     posture["hvci_memory_integrity_enabled"] = None if hvci is None else bool(hvci)
     posture["vbs_enabled"] = None if vbs is None else bool(vbs)
+    posture["secure_boot_status"] = _bool_status_label(posture["secure_boot_enabled"])
+    posture["hvci_status"] = _bool_status_label(posture["hvci_memory_integrity_enabled"])
+    posture["vbs_status"] = _bool_status_label(posture["vbs_enabled"])
     posture["vulnerable_driver_blocklist"] = None if blk is None else bool(blk)
     posture["system_start_options"] = start_opts
 
@@ -601,6 +812,7 @@ def audit_loaded_kernel_drivers(max_non_ms_sig_checks: int = 80) -> Dict[str, An
         "third_party_or_store_drivers": [],
         "unsigned_or_tampered_drivers": [],
         "hypervisor_suspect_drivers": [],
+        "anti_cheat_drivers": [],
         "sample_loaded_drivers": [],
     }
     if not _ensure_win32_apis():
@@ -648,10 +860,16 @@ def audit_loaded_kernel_drivers(max_non_ms_sig_checks: int = 80) -> Dict[str, An
         outside_windir = not low.startswith(windir_low)
 
         is_hv_keyword = any(tok in fname_low for tok in HYPERVISOR_SUSPECT_DRIVER_TOKENS)
+        ac_vendor = next(
+            (vendor for tok, vendor in ANTI_CHEAT_DRIVER_SIGNATURES if tok in fname_low or tok in low),
+            None,
+        )
         sig_info: Optional[Dict[str, Any]] = None
 
-        # Verify signatures for drivers outside core System32 or with suspicious names, bounded for speed.
-        should_verify = (outside_windir or in_driver_store or is_hv_keyword or not os.path.isfile(disk_path))
+        # Verify signatures for drivers outside core System32, anti-cheat drivers, or suspect names.
+        should_verify = (
+            outside_windir or in_driver_store or is_hv_keyword or bool(ac_vendor) or not os.path.isfile(disk_path)
+        )
         if should_verify and sig_checks_done < max_non_ms_sig_checks and os.path.isfile(disk_path):
             sig_info = verify_authenticode_signature(disk_path, check_catalog_if_unsigned=True)
             sig_checks_done += 1
@@ -665,6 +883,9 @@ def audit_loaded_kernel_drivers(max_non_ms_sig_checks: int = 80) -> Dict[str, An
             "signature_status": sig_info["status"] if sig_info else ("CORE_SYSTEM32" if in_sys32_drv else "UNVERIFIED"),
             "signer": sig_info.get("signer_subject") if sig_info else None,
         }
+        if ac_vendor:
+            entry["anti_cheat_vendor"] = ac_vendor
+            summary["anti_cheat_drivers"].append(entry)
         rows.append(entry)
 
         if outside_windir:
@@ -680,11 +901,25 @@ def audit_loaded_kernel_drivers(max_non_ms_sig_checks: int = 80) -> Dict[str, An
             summary["hypervisor_suspect_drivers"].append(entry)
 
     summary["total_loaded_drivers"] = len(rows)
-    summary["sample_loaded_drivers"] = (
-        summary["unsigned_or_tampered_drivers"]
-        + summary["outside_system32_drivers"]
-        + summary["third_party_or_store_drivers"]
-    )[:40]
+    deduped_samples: List[Dict[str, Any]] = []
+    seen_sample_paths: Set[str] = set()
+    for grp in (
+        summary["anti_cheat_drivers"],
+        summary["hypervisor_suspect_drivers"],
+        summary["unsigned_or_tampered_drivers"],
+        summary["outside_system32_drivers"],
+        summary["third_party_or_store_drivers"],
+    ):
+        for drv_item in grp:
+            key = str(drv_item.get("path") or drv_item.get("name") or "").lower()
+            if key not in seen_sample_paths:
+                seen_sample_paths.add(key)
+                deduped_samples.append(drv_item)
+                if len(deduped_samples) >= 40:
+                    break
+        if len(deduped_samples) >= 40:
+            break
+    summary["sample_loaded_drivers"] = deduped_samples
     return summary
 
 

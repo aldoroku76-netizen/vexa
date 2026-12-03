@@ -60,19 +60,19 @@ jobs:
           if (-not (Test-Path bin)) { New-Item -ItemType Directory bin | Out-Null }
 
       - name: Build single-EXE executable
-        run: pyinstaller --clean --noconfirm vexa_onefile.spec
+        run: pyinstaller --clean --noconfirm --distpath . vexa_onefile.spec
 
       - name: Assemble portable ZIP and SHA-256 checksums
         shell: powershell
         run: |
-          $tagName = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v4.1.0" }
+          $tagName = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v4.3.0" }
           $zipName = "VEXA_${tagName}_Win64_Portable.zip"
           $bundleRoot = "VEXA_${tagName}_Win64"
-          $stage = "dist\portable_stage"
+          $stage = "dist\release_tmp"
           $bundleDir = "$stage\$bundleRoot"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Path "$bundleDir\bin" | Out-Null
-          Copy-Item "dist\VEXA_Forensic_Suite.exe" "$bundleDir\VEXA_Forensic_Suite.exe"
+          Copy-Item "VEXA_Forensic_Suite.exe" "$bundleDir\VEXA_Forensic_Suite.exe"
           if (Test-Path bin) {
             Copy-Item "bin\*" "$bundleDir\bin\" -Recurse -Exclude *.zip -ErrorAction SilentlyContinue
           }
@@ -80,7 +80,7 @@ jobs:
           Copy-Item "THIRD_PARTY_NOTICES.md" "$bundleDir\THIRD_PARTY_NOTICES.md"
           Copy-Item "THIRD_PARTY_NOTICES.md" "$bundleDir\bin\THIRD_PARTY_NOTICES.md"
           Copy-Item "USAGE.md" "$bundleDir\USAGE.md"
-          $exeHash = (Get-FileHash "$bundleDir\VEXA_Forensic_Suite.exe" -Algorithm SHA256).Hash
+          $exeHash = (Get-FileHash "VEXA_Forensic_Suite.exe" -Algorithm SHA256).Hash
           Compress-Archive -Path "$bundleDir" -DestinationPath "dist\$zipName" -Force
           Remove-Item -Recurse -Force $stage
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash
@@ -94,6 +94,6 @@ jobs:
         with:
           files: |
             dist/VEXA_*_Win64_Portable.zip
-            dist/VEXA_Forensic_Suite.exe
+            VEXA_Forensic_Suite.exe
             dist/SHA256SUMS.txt
           generate_release_notes: true

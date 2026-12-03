@@ -1,20 +1,22 @@
-# VEXA Forensic Hub (`v4.1.0`) - Usage Guide (English / Bahasa Indonesia)
+# VEXA Forensic Hub (`v4.3.0`) - Usage Guide (English / Bahasa Indonesia)
 
 Practical field guide for digital forensics analysts, SOC teams, and academic evaluators testing Windows executables, packed commercial software/games, and live process memory.
 
 ---
 
-## 1. Extracting & Launching `VEXA_v4.1.0_Win64_Portable.zip` (No Python Required)
+## 1. Extracting & Launching `VEXA_v4.3.0_Win64_Portable.zip` (No Python Required)
 
 ### English
-1. Download `VEXA_v4.1.0_Win64_Portable.zip` from GitHub Releases and verify its checksum against `SHA256SUMS.txt`:
+1. Download `VEXA_v4.3.0_Win64_Portable.zip` and `SHA256SUMS.txt` from GitHub Releases and verify checksums before launching:
    ```powershell
-   Get-FileHash .\VEXA_v4.1.0_Win64_Portable.zip -Algorithm SHA256
+   Get-FileHash .\VEXA_v4.3.0_Win64_Portable.zip -Algorithm SHA256
+   Get-FileHash .\VEXA_Forensic_Suite.exe -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
    ```
-2. Right-click the ZIP -> **Extract All...** into a dedicated folder (for example `C:\Tools\VEXA_v4.1.0_Win64\`).
+2. Right-click the ZIP -> **Extract All...** into a dedicated folder (for example `C:\Tools\VEXA_v4.3.0_Win64\`).
 3. Ensure the folder layout stays intact so VEXA can orchestrate external engines from `bin\`:
    ```text
-   VEXA_v4.1.0_Win64\
+   VEXA_v4.3.0_Win64\
    ├── VEXA_Forensic_Suite.exe
    ├── bin\
    │   ├── Detect It Easy\diec.exe   (or bin\die\diec.exe)
@@ -27,10 +29,13 @@ Practical field guide for digital forensics analysts, SOC teams, and academic ev
 4. Double-click **`VEXA_Forensic_Suite.exe`**. On first launch, the interactive **Fast Tutorial** opens automatically (press `F1` anytime to reopen, or toggle **Don't show again**).
    > **Tip:** Right-click -> **Run as administrator** when scanning elevated system processes with `PE-sieve` (`Layer 3`).
 
+### Windows SmartScreen & Integrity Verification
+`VEXA_Forensic_Suite.exe` is an **unsigned open-source PyInstaller executable**. Windows Defender SmartScreen may show *"Windows protected your PC"* on first execution. Always compare `Get-FileHash` output for both `VEXA_v4.3.0_Win64_Portable.zip` and `VEXA_Forensic_Suite.exe` against the published `SHA256SUMS.txt` before selecting **More info -> Run anyway**.
+
 ### Bahasa Indonesia
-1. Unduh `VEXA_v4.1.0_Win64_Portable.zip` dari GitHub Releases (opsional verifikasi hash via `Get-FileHash`).
+1. Unduh `VEXA_v4.3.0_Win64_Portable.zip` dan `SHA256SUMS.txt` dari GitHub Releases, lalu verifikasi hash SHA-256 via `Get-FileHash`.
 2. Ekstrak seluruh isi ZIP ke folder lokal (jangan memindahkan `VEXA_Forensic_Suite.exe` keluar dari folder tanpa ikut membawa subfolder `bin\`).
-3. Klik dua kali **`VEXA_Forensic_Suite.exe`** (tidak perlu instalasi Python). Untuk audit proses sistem di memori (`Layer 3 PE-sieve`), jalankan via klik kanan -> **Run as administrator**.
+3. Klik dua kali **`VEXA_Forensic_Suite.exe`** (tidak perlu instalasi Python). Karena file ini adalah build open-source PyInstaller tanpa sertifikat berbayar (unsigned), Windows SmartScreen dapat memunculkan peringatan; pastikan hash cocok dengan `SHA256SUMS.txt` lalu pilih **More info -> Run anyway**. Untuk audit proses di memori (`Layer 3 PE-sieve`), jalankan via klik kanan -> **Run as administrator**.
 
 ---
 
@@ -105,4 +110,17 @@ VEXA applies **proof-gated classification** to eliminate false positives on comm
   - **`UNPACK UPX & RE-AUDIT`**: Decompresses a quarantined copy (`./forensic_dumps/unpacked/<sha256>/`) via external `bin/upx/upx.exe`, automatically re-audits it, and displays the **Before vs. After Unpack Diff** (entropy drop + newly revealed IAT APIs and IOCs).
   - **`CARVE OVERLAY & .RSRC`**: Extracts hidden secondary PE executables, ZIP archives, or scripts as non-executable `.bin` files for one-click inspection in VEXA or `PE-bear.exe`.
   - **`DYNAMIC UNPACK (PE-SIEVE)`** *(VM/Sandbox Only)*: After safety confirmation, runs `pe-sieve64.exe /dmode 3 /imp 3` on an attached live PID and lists all reconstructed payloads for instant re-auditing.
+
+---
+
+## 7. IEEE Academic Research Export Pipeline (`v4.3.0`)
+
+Every exported Markdown (`.md`), HTML (`.html`), and JSON (`.json`) forensic report includes research-ready telemetry designed for reproducible side-by-side comparison of official DRM-protected binaries vs. cracked/bypassed distributions:
+
+- **Binary & Directory Snapshot Table**: Summarizes Target Game/Folder, Focused EXE Size (bytes & MB), Compile Timestamp (UTC), Authenticode Signer & Status, Overall Entropy, `RWX` Section Count & Total Size, Exploit Mitigations (`ASLR`/`DEP`/`CFG`/`ForceIntegrity`), Total PEs vs. Unsigned PEs, and Detected Proxy DLLs.
+- **Three-Way Heuristic Attribution Breakdown**: Separates **Commercial Anti-Tamper Traits** (`>50 MB` sections, `>7.2` entropy blocks, TLS callbacks, anti-debug IAT), **Crack / Bypass Security Regressions** (missing/broken Authenticode, disabled `ASLR`/`CFG`/`ForceIntegrity`, non-`.text` EntryPoint, unsigned proxy DLLs), and **True Malware / Host Compromise IOCs** (process injection / PE-sieve implants, game-path Defender exclusions, obfuscated PowerShell droppers, external C2 sockets).
+- **Resilient Layer 3 `PE-sieve` Telemetry (`150s` timeout)**: Records exact `scan_duration_seconds` and classifies outcomes cleanly as `Completed`, `Timeout [Large RWX Process]`, or `Access Denied [Ring-0 Anti-Cheat Block]`.
+- **Layer 4 Windows Security Posture & Active Drivers**: Reports Secure Boot (`Confirm-SecureBootUEFI` with Registry fallback), VBS, HVCI / Memory Integrity, and active Ring-0 kernel anti-cheat or unsigned `.sys` drivers (EA Javelin, Vanguard, Easy Anti-Cheat, BattlEye, etc.).
+- **Automatic Host Privacy Sanitization & Noise Filtering**: Redacts local Windows usernames (`C:\Users\<Username>\` -> `C:\Users\<USER>\`) across all exported paths, command lines, and Registry keys, and separates benign standard startup entries (`OneDrive`, `Discord`, `Steam`, `EpicGamesLauncher`) from suspicious or game-path persistence entries.
+
 

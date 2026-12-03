@@ -10,13 +10,15 @@ from vexa import __author__, __version__, get_external_bin_path, get_resource_pa
 from vexa.cli import main as cli_main
 from vexa.core.evidence_explainer import explain_forensic_findings
 from vexa.core.folder_scanner import has_mz_magic, scan_directory_parallel
+from vexa.core.memory_scanner import resolve_pesieve_executable
 from vexa.core.mitre_mapper import map_to_mitre_attack
 from vexa.core.orchestrator import engine_status
 from vexa.core.report_exporter import generate_corporate_html_report
 from vexa.core.string_ioc_extractor import extract_strings_and_iocs, scan_single_byte_xor
 from vexa.core.unpacker_engine import carve_embedded_payloads
-from vexa.report_generator import generate_html_report
+from vexa.report_generator import export_documentation_bundle, generate_html_report, generate_markdown_report
 from vexa.sec_auditor_core import BinarySecurityAuditor, InvalidPEFormatError
+from vexa.win_forensics import classify_startup_and_defender_entries, sanitize_username_paths
 
 
 def _build_synthetic_pe64(
@@ -316,6 +318,7 @@ def test_parallel_folder_scanner_mz_prefilter_and_cancel(tmp_path) -> None:
 def test_resolve_external_tool_nested_and_launch_pebear_cwd(tmp_path, monkeypatch) -> None:
     import subprocess
 
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localapp"))
     app_dir = tmp_path / "vexa_portable"
     app_dir.mkdir()
     fake_exe = app_dir / "VEXA_Forensic_Suite.exe"
@@ -361,6 +364,41 @@ def test_resolve_external_tool_nested_and_launch_pebear_cwd(tmp_path, monkeypatc
     assert set(statuses.keys()) == {"diec", "pe-bear", "pe-sieve64", "upx"}
     assert statuses["pe-bear"]["available"] is True
     assert statuses["pe-bear"]["status"] == "READY"
+
+
+def test_pesieve_resolver_ignores_stale_prefs_walks_up_and_supports_variants(tmp_path, monkeypatch) -> None:
+    from vexa.utils.paths import save_user_prefs
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localapp"))
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+    root_dir = tmp_path / "workspace"
+    sub_exe = root_dir / "dist" / "v4.2.0" / "VEXA_Forensic_Suite.exe"
+    sub_exe.parent.mkdir(parents=True)
+    sub_exe.write_bytes(b"MZ")
+    monkeypatch.setattr(sys, "executable", str(sub_exe))
+
+    # Stale/non-existent override in prefs must be ignored cleanly
+    save_user_prefs({"tool_paths": {"pe-sieve64": str(tmp_path / "deleted_missing" / "pe-sieve64.exe")}})
+
+    # Place pe-sieve64.exe 2 parent directories up (root_dir/bin/pe-sieve/pe-sieve64.exe)
+    ps64 = root_dir / "bin" / "pe-sieve" / "pe-sieve64.exe"
+    ps64.parent.mkdir(parents=True)
+    ps64.write_bytes(b"MZ")
+    assert os.path.normcase(resolve_pesieve_executable() or "") == os.path.normcase(str(ps64))
+
+    # Removing pe-sieve64.exe dynamically falls back to pe-sieve.exe
+    ps64.unlink()
+    ps32 = root_dir / "bin" / "pe-sieve" / "pe-sieve.exe"
+    ps32.write_bytes(b"MZ")
+    assert os.path.normcase(resolve_pesieve_executable() or "") == os.path.normcase(str(ps32))
+
+    # Valid override takes top priority
+    custom_ps = tmp_path / "custom" / "pe-sieve64.exe"
+    custom_ps.parent.mkdir(parents=True)
+    custom_ps.write_bytes(b"MZ")
+    save_user_prefs({"tool_paths": {"pe-sieve64": str(custom_ps)}})
+    assert os.path.normcase(resolve_pesieve_executable() or "") == os.path.normcase(str(custom_ps))
 
 
 def test_explainable_evidence_behavioral_chains() -> None:
@@ -444,7 +482,7 @@ def test_carve_embedded_payloads_from_overlay(tmp_path, monkeypatch) -> None:
 
 
 def test_cli_version_ui_assets_and_no_em_dash() -> None:
-    assert __version__ == "4.2.0"
+    assert __version__ == "4.3.0"
     assert __author__ == "Timotius"
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])
@@ -470,3 +508,291 @@ def test_cli_version_ui_assets_and_no_em_dash() -> None:
                 fpath = os.path.join(root, fname)
                 with open(fpath, encoding="utf-8") as fh:
                     assert "\u2014" not in fh.read(), f"Unexpected U+2014 em-dash in {fpath}"
+
+
+def test_three_way_heuristic_attribution_buckets() -> None:
+    static_data = {
+        "file_path": r"C:\Games\Hogwarts\EOSSDK-Win64-Shipping.dll",
+        "file_size_bytes": 120 * 1024 * 1024,
+        "overall_entropy": 7.45,
+        "high_entropy_gt75_mb": 65.0,
+        "sections": [
+            {"name": ".text", "vsize": 1024 * 1024, "rsize": 1024 * 1024, "entropy": 6.4, "perms": "R-X", "verdict": "NORMAL"},
+            {"name": ".emp", "vsize": 80 * 1024 * 1024, "rsize": 80 * 1024 * 1024, "entropy": 7.82, "perms": "RWX", "verdict": "DRM_VM_CANDIDATE"},
+        ],
+    }
+    header_data = {
+        "authenticode_valid": False,
+        "signature_tampered": False,
+        "signature_status": "UNSIGNED",
+        "mitigations": {"ASLR": False, "DEP": True, "CFG": False, "ForceIntegrity": False},
+        "entry_point_section": ".emp",
+        "entry_point_outside_text": True,
+        "entry_point_rva": "0x5000000",
+        "tls_callbacks": ["0x140001100"],
+        "flagged_iat": {
+            "Anti_Debug_DRM_Or_Evasion": ["IsDebuggerPresent", "CheckRemoteDebuggerPresent"],
+            "Process_Injection": ["VirtualAllocEx", "WriteProcessMemory"],
+        },
+        "iat_xref_validation": {
+            "VirtualAllocEx": {"callsite_count": 2, "sample_callsites": ["0x1000"]},
+        },
+        "evidence_proofs": [
+            {"proof_id": "HOSTILE_CMD_STRING_PROOF", "file_offset": "0x400", "snippet": "powershell -enc SQBFAFgA"}
+        ],
+    }
+    pesieve_data = {
+        "status": "ok",
+        "report": {"scan_report": {"scanned": {"total": 10, "modified": {"total": 1, "replaced": 0, "implanted_pe": 1, "implanted_shc": 0}}}},
+    }
+    system_data = {
+        "registry_persistence": {
+            "Defender_Exclusions": {r"C:\Games\Hogwarts": "0"},
+        },
+        "registry_classification": classify_startup_and_defender_entries(
+            {"Defender_Exclusions": {r"C:\Games\Hogwarts": "0"}},
+            target_path=r"C:\Games\Hogwarts\EOSSDK-Win64-Shipping.dll",
+        ),
+        "external_connections": [{"local": "10.0.0.5:50000", "remote": "198.51.100.42:443", "status": "ESTABLISHED"}],
+    }
+    folder_report = {
+        "folder_path": r"C:\Games\Hogwarts",
+        "stats": {"crack_proxy_dlls": ["steam_api64.dll", "version.dll"]},
+        "files": [
+            {"rel_path": "steam_api64.dll", "file_name": "steam_api64.dll", "signed": False, "findings": []},
+            {"rel_path": "setup_fix.ps1", "file_name": "setup_fix.ps1", "findings": ["DEFENDER_EXCLUSION_TAMPER", "ENCODED_OR_HIDDEN_SHELL"]},
+        ],
+    }
+
+    matrix = BinarySecurityAuditor.build_drm_vs_malware_matrix(
+        static_data, header_data, pesieve_data, system_data, folder_report=folder_report
+    )
+    assert "drm_confidence_score" in matrix and "malware_risk_score" in matrix
+    three_way = matrix["three_way_attribution"]
+    drm_txt = " ".join(three_way["commercial_anti_tamper_traits"]["items"])
+    crack_txt = " ".join(three_way["crack_bypass_regressions"]["items"])
+    mal_txt = " ".join(three_way["true_malware_iocs"]["items"])
+
+    assert "Oversized sections (>50 MB)" in drm_txt
+    assert "High-entropy" in drm_txt and "TLS callbacks" in drm_txt and "Anti-debug" in drm_txt
+    assert "Missing valid Authenticode" in crack_txt
+    assert "ASLR" in crack_txt and "CFG" in crack_txt and "ForceIntegrity" in crack_txt
+    assert "Non-.text EntryPoint" in crack_txt
+    assert "EOSSDK-Win64-Shipping.dll" in crack_txt and "steam_api64.dll" in crack_txt and "version.dll" in crack_txt
+    assert "PE-sieve memory implants" in mal_txt
+    assert "Defender exclusion" in mal_txt
+    assert "Obfuscated PowerShell" in mal_txt or "HOSTILE_CMD_STRING_PROOF" in mal_txt
+    assert "198.51.100.42:443" in mal_txt
+
+
+def test_pesieve_150s_timeout_and_failure_classification(tmp_path, monkeypatch) -> None:
+    import inspect
+    import subprocess
+    import types
+
+    sig = inspect.signature(BinarySecurityAuditor.scan_pid_pesieve)
+    assert sig.parameters["timeout_s"].default == 150
+
+    fake_bin = tmp_path / "pe-sieve64.exe"
+    fake_bin.write_bytes(b"MZ")
+    monkeypatch.setattr("vexa.sec_auditor_core._resolve_engine_path", lambda _c: str(fake_bin))
+
+    # 1. Timeout classification
+    def _raise_timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="pe-sieve64.exe", timeout=150)
+
+    monkeypatch.setattr(subprocess, "run", _raise_timeout)
+    t_res = BinarySecurityAuditor.scan_pid_pesieve(9999, dump_dir=str(tmp_path / "d1"))
+    assert t_res["status"] == "timeout"
+    assert t_res["failure_classification"] == "Timeout [Large RWX Process]"
+    assert isinstance(t_res.get("scan_duration_seconds"), float)
+
+    # 2. Ring-0 Anti-Cheat Access Denied classification
+    def _ret_denied(*_args, **_kwargs):
+        return types.SimpleNamespace(
+            stdout="[ERROR] OpenProcess failed: Access is denied (0x5)",
+            stderr="",
+            returncode=5,
+        )
+
+    monkeypatch.setattr(subprocess, "run", _ret_denied)
+    ad_res = BinarySecurityAuditor.scan_pid_pesieve(8888, dump_dir=str(tmp_path / "d2"))
+    assert ad_res["status"] == "access_denied"
+    assert ad_res["failure_classification"] == "Access Denied [Ring-0 Anti-Cheat Block]"
+    assert isinstance(ad_res.get("scan_duration_seconds"), float)
+
+    # 3. Clean JSON completion
+    def _ret_ok(*_args, **_kwargs):
+        return types.SimpleNamespace(
+            stdout='{"scan_report": {"pid": 7777, "scanned": {"total": 5, "modified": {"total": 0}}}}',
+            stderr="",
+            returncode=0,
+        )
+
+    monkeypatch.setattr(subprocess, "run", _ret_ok)
+    ok_res = BinarySecurityAuditor.scan_pid_pesieve(7777, dump_dir=str(tmp_path / "d3"))
+    assert ok_res["status"] == "ok"
+    assert ok_res["failure_classification"] == "Completed"
+    assert isinstance(ok_res.get("scan_duration_seconds"), float)
+
+
+def test_username_sanitization_and_startup_noise_filtering() -> None:
+    sample = {
+        "file_path": r"C:\Users\Eungenia Alexandra\AppData\Local\Games\game.exe",
+        "nested": [
+            r"C:\Users\JohnDoe\Desktop\crack\steam_api64.dll",
+            r"C:\Users\Public\Documents\shared.ini",
+        ],
+        "registry": {
+            "HKCU_Run": {
+                "Discord": r"C:\Users\JohnDoe\AppData\Local\Discord\Update.exe --processStart Discord.exe",
+                "Steam": r"C:\Program Files (x86)\Steam\steam.exe -silent",
+                "OneDrive": r"C:\Users\JohnDoe\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background",
+                "EpicGamesLauncher": r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
+                "BadHelper": r"powershell.exe -w hidden -enc SQBFAFgA",
+                "GameHelper": r"C:\Games\Onimusha\loader.exe",
+            },
+            "Defender_Exclusions": {
+                r"C:\Games\Onimusha": "0",
+                r"C:\Users\JohnDoe\Downloads\Tools": "0",
+                r"C:\Program Files\DevCache": "0",
+            },
+        },
+    }
+
+    sanitized = sanitize_username_paths(sample)
+    assert sanitized["file_path"] == r"C:\Users\<USER>\AppData\Local\Games\game.exe"
+    assert sanitized["nested"][0] == r"C:\Users\<USER>\Desktop\crack\steam_api64.dll"
+    assert sanitized["nested"][1] == r"C:\Users\Public\Documents\shared.ini"
+    assert r"C:\Users\<USER>\AppData\Local\Discord" in sanitized["registry"]["HKCU_Run"]["Discord"]
+    assert r"C:\Users\<USER>\Downloads\Tools" in sanitized["registry"]["Defender_Exclusions"]
+    assert "JohnDoe" not in str(sanitized)
+
+    classified = classify_startup_and_defender_entries(
+        sample["registry"], target_path=r"C:\Games\Onimusha\onimusha.exe"
+    )
+    benign_names = {x["name"] for x in classified["benign_standard_startup"]}
+    susp_names = {x["name"] for x in classified["suspicious_or_game_related_startup"]}
+    susp_excls = {x["path"] for x in classified["game_or_suspicious_defender_exclusions"]}
+    other_excls = {x["path"] for x in classified["other_defender_exclusions"]}
+
+    assert {"Discord", "Steam", "OneDrive", "EpicGamesLauncher"}.issubset(benign_names)
+    assert {"BadHelper", "GameHelper"}.issubset(susp_names)
+    assert r"C:\Games\Onimusha" in susp_excls
+    assert r"C:\Users\JohnDoe\Downloads\Tools" in susp_excls
+    assert r"C:\Program Files\DevCache" in other_excls
+
+
+def test_research_snapshot_and_sanitized_exports_md_html_json(tmp_path) -> None:
+    import json
+
+    fake_user_dir = tmp_path / "GameFolder"
+    fake_user_dir.mkdir(parents=True)
+    pe_path = str(fake_user_dir / "game_test.exe")
+    _build_synthetic_pe64(
+        pe_path,
+        dll_chars=0x8160,
+        apis_by_dll=[("KERNEL32.dll", ["VirtualAlloc"])],
+    )
+
+    auditor = BinarySecurityAuditor.get_cached(pe_path)
+    s_res = auditor.analyze_static_and_entropy()
+    h_res = auditor.inspect_pe_headers()
+    ps_res = {
+        "status": "access_denied",
+        "failure_classification": "Access Denied [Ring-0 Anti-Cheat Block]",
+        "scan_duration_seconds": 1.24,
+        "timeout_limit_seconds": 150,
+        "scan_profile": "exec_threads_iat",
+        "returncode": 5,
+        "dump_dir": r"C:\Users\ResearchAnalyst\forensic_dumps\pid_4444",
+        "message": "Access is denied opening PID 4444",
+    }
+    sys_res = {
+        "token_integrity_level": "High/Admin (0x3000)",
+        "token_privileges": [],
+        "network_connections": [],
+        "external_connections": [],
+        "suspicious_open_files": [],
+        "hosts_file_entries": [],
+        "registry_persistence": {
+            "HKCU_Run": {
+                "Discord": r"C:\Users\ResearchAnalyst\AppData\Local\Discord\Update.exe",
+                "GameUpdater": r"powershell.exe -enc AAAA",
+            },
+            "Defender_Exclusions": {
+                r"C:\Users\ResearchAnalyst\GameFolder": "0",
+            },
+        },
+        "security_posture": {
+            "posture_verdict": "HARDENED",
+            "secure_boot_enabled": True,
+            "secure_boot_source": "Confirm-SecureBootUEFI",
+            "secure_boot_status": "ENABLED",
+            "vbs_enabled": True,
+            "vbs_status": "ENABLED",
+            "hvci_memory_integrity_enabled": True,
+            "hvci_status": "ENABLED",
+            "testsigning_enabled": False,
+            "nointegritychecks_enabled": False,
+            "hypervisor_bypass_warnings": [],
+        },
+        "kernel_drivers": {
+            "enumeration_method": "driverquery /v (non-admin)",
+            "total_loaded_drivers": 120,
+            "outside_system32_drivers": [],
+            "third_party_or_store_drivers": [],
+            "unsigned_or_tampered_drivers": [],
+            "hypervisor_suspect_drivers": [],
+            "anti_cheat_drivers": [
+                {
+                    "name": "EAAntiCheat.sys",
+                    "anti_cheat_vendor": "EA Javelin Anti-Cheat",
+                    "signature_status": "VALID",
+                    "path": r"C:\Program Files\EA\AC\EAAntiCheat.sys",
+                }
+            ],
+            "sample_loaded_drivers": [],
+        },
+    }
+    sys_res["registry_classification"] = classify_startup_and_defender_entries(
+        sys_res["registry_persistence"], target_path=r"C:\Users\ResearchAnalyst\GameFolder\game_test.exe"
+    )
+    single_report = {
+        "static": s_res,
+        "headers": h_res,
+        "pesieve": ps_res,
+        "system_audit": sys_res,
+        "drm_vs_malware": BinarySecurityAuditor.build_drm_vs_malware_matrix(s_res, h_res, ps_res, sys_res),
+    }
+
+    os_user = (os.environ.get("USERNAME") or "").strip()
+    payload = BinarySecurityAuditor.build_export_payload(single_report)
+    payload_str = json.dumps(payload)
+    assert "ResearchAnalyst" not in payload_str
+    if os_user and len(os_user) >= 3:
+        assert f"Users\\\\{os_user}".lower() not in payload_str.lower()
+    assert r"C:\\Users\\<USER>" in payload_str
+    assert "binary_snapshot" in payload and payload["binary_snapshot"]["focused_exe_size_bytes"] > 0
+    assert "three_way_attribution" in payload
+
+    md_text = generate_markdown_report(single_report)
+    html_text = generate_html_report(single_report)
+    corp_html = generate_corporate_html_report(single_report)
+
+    assert r"C:\Users\<USER>" in md_text
+    assert r"C:\Users\&lt;USER&gt;" in html_text
+    assert r"C:\Users\&lt;USER&gt;" in corp_html
+    for artifact in (md_text, html_text, corp_html):
+        assert "ResearchAnalyst" not in artifact
+        if os_user and len(os_user) >= 3:
+            assert f"Users\\{os_user}".lower() not in artifact.lower()
+        assert "Three-Way Heuristic Attribution" in artifact or "THREE-WAY HEURISTIC ATTRIBUTION" in artifact
+        assert "Access Denied [Ring-0 Anti-Cheat Block]" in artifact
+        assert "EA Javelin Anti-Cheat" in artifact
+        assert "Confirm-SecureBootUEFI" in artifact
+
+    md_out, html_out = export_documentation_bundle(str(tmp_path / "bundle_out.md"), single_report=single_report)
+    assert os.path.isfile(md_out) and os.path.isfile(html_out)
+    assert "ResearchAnalyst" not in open(md_out, encoding="utf-8").read()
+    assert "ResearchAnalyst" not in open(html_out, encoding="utf-8").read()

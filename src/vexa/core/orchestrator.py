@@ -33,6 +33,7 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "tool_folder": "pe-sieve",
         "alt_folders": ("",),
         "exe_name": "pe-sieve64.exe",
+        "exe_names": ("pe-sieve64.exe", "pe-sieve.exe"),
         "release_url": "https://github.com/hasherezade/pe-sieve/releases",
         "author": "hasherezade",
         "license": "BSD-2-Clause",
@@ -51,13 +52,14 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
 
 
 def resolve_engine(engine_key: str) -> Optional[str]:
-    """Resolve an external Hub engine path using standard + recursive + user override search."""
+    """Resolve an external Hub engine path dynamically on every call."""
     spec = ENGINE_SPECS.get(engine_key)
     if not spec:
         return None
+    names = spec.get("exe_names") or spec["exe_name"]
     return resolve_external_tool(
         tool_folder=spec["tool_folder"],
-        exe_name=spec["exe_name"],
+        candidate_names=names,
         alt_folders=spec["alt_folders"],
         pref_key=engine_key,
     )

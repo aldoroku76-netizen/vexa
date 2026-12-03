@@ -3,7 +3,7 @@
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 
 def _repo_root() -> str:
@@ -91,9 +91,14 @@ def get_resource_path(relative_path: str) -> str:
 
 
 def get_external_bin_path(relative_path: str) -> str:
-    """Resolve external bin/ engines in order: exe sibling -> repo root -> _MEIPASS."""
+    """Resolve external bin/ engines in order: exe sibling -> up to 2 parents -> repo root -> _MEIPASS."""
+    exe_d = _exe_dir()
+    p1 = os.path.dirname(exe_d)
+    p2 = os.path.dirname(p1)
     candidates = [
-        os.path.join(_exe_dir(), relative_path),
+        os.path.join(exe_d, relative_path),
+        os.path.join(p1, relative_path),
+        os.path.join(p2, relative_path),
         os.path.join(_repo_root(), relative_path),
     ]
     meipass = getattr(sys, "_MEIPASS", None)
@@ -105,16 +110,18 @@ def get_external_bin_path(relative_path: str) -> str:
             return path
 
     is_frozen = bool(getattr(sys, "frozen", False))
-    return candidates[0] if is_frozen else candidates[1]
+    return candidates[0] if is_frozen else os.path.join(_repo_root(), relative_path)
 
 
-def _walk_find_exe(root_dir: str, target_lower: str) -> Optional[str]:
+def _walk_find_any_exe(root_dir: str, targets_lower: Sequence[str]) -> Optional[str]:
     if not os.path.isdir(root_dir):
         return None
     for cur_dir, _dirnames, filenames in os.walk(root_dir):
-        for fname in filenames:
-            if fname.lower() == target_lower:
-                full_p = os.path.join(cur_dir, fname)
+        lower_map = {fn.lower(): fn for fn in filenames}
+        for target in targets_lower:
+            actual = lower_map.get(target)
+            if actual:
+                full_p = os.path.join(cur_dir, actual)
                 if os.path.isfile(full_p):
                     return os.path.abspath(full_p)
     return None
@@ -122,61 +129,73 @@ def _walk_find_exe(root_dir: str, target_lower: str) -> Optional[str]:
 
 def resolve_external_tool(
     tool_folder: str,
-    exe_name: str,
+    candidate_names: Union[str, Sequence[str]],
     alt_folders: Sequence[str] = (),
     pref_key: Optional[str] = None,
 ) -> Optional[str]:
     """
-    Resolve an external reverse-engineering executable in priority order:
-      1. Next to running executable (<exe_dir>/bin/<tool_folder>/<exe_name>)
-      2. Repo root (<repo_root>/bin/<tool_folder>/<exe_name>)
-      3. PyInstaller _MEIPASS (<_MEIPASS>/bin/<tool_folder>/<exe_name>)
-      4. Recursive glob fallback inside bin/<tool_folder>/**/ and bin/**/
-      5. User-configured override path saved in vexa_prefs.json / prefs.json
+    Resolve an external reverse-engineering executable dynamically in priority order:
+      1. Valid user override saved in vexa_prefs.json / prefs.json (stale paths ignored)
+      2. os.path.dirname(sys.executable)\\bin\\<tool_folder>\\ (direct + nested)
+      3. Walk up to 2 parent directories from sys.executable (plus repo root & _MEIPASS)
+      4. Recursive glob fallback inside \\bin\\<tool_folder>\\**\\<exe_name>
     """
+    names: List[str] = (
+        [candidate_names]
+        if isinstance(candidate_names, str)
+        else [str(n) for n in candidate_names if n]
+    )
+    if not names:
+        return None
+
+    # 1: Valid user override in preferences (ignore stale/non-existent paths)
+    prefs = load_user_prefs()
+    tool_paths = prefs.get("tool_paths") or {}
+    lookup_keys = [k for k in (pref_key, tool_folder, *names) if k]
+    for lk in lookup_keys:
+        override = tool_paths.get(lk)
+        if isinstance(override, str) and override.strip() and os.path.isfile(override.strip()):
+            return os.path.abspath(override.strip())
+
     folders: List[str] = []
     for f in (tool_folder, *alt_folders):
         if f is not None and f not in folders:
             folders.append(f)
 
-    roots: List[str] = [_exe_dir(), _repo_root()]
+    exe_d = _exe_dir()
+    parent1 = os.path.dirname(exe_d)
+    parent2 = os.path.dirname(parent1)
+    raw_roots: List[str] = [exe_d, parent1, parent2, _repo_root()]
     meipass = getattr(sys, "_MEIPASS", None)
-    if meipass and meipass not in roots:
-        roots.append(meipass)
+    if meipass:
+        raw_roots.append(meipass)
 
-    # Deduplicate roots case-insensitively while preserving search priority
     seen_roots: List[str] = []
     norm_seen = set()
-    for r in roots:
-        nr = os.path.normcase(os.path.abspath(r))
+    for r in raw_roots:
+        abs_r = os.path.abspath(r)
+        nr = os.path.normcase(abs_r)
         if nr not in norm_seen:
             norm_seen.add(nr)
-            seen_roots.append(os.path.abspath(r))
+            seen_roots.append(abs_r)
 
-    target_lower = exe_name.lower()
-    # 1-4: Search each root strictly in priority order (exe -> repo -> _MEIPASS):
-    # direct folder matches first, then recursive nested-folder fallback within that root.
+    targets_lower = [n.lower() for n in names]
+
+    # 2-4: Check each root in strict priority (exe_dir -> up 2 parents -> repo_root -> _MEIPASS)
     for root in seen_roots:
         for folder in folders:
-            rel = os.path.join("bin", folder, exe_name) if folder else os.path.join("bin", exe_name)
-            cand = os.path.join(root, rel)
-            if os.path.isfile(cand):
-                return os.path.abspath(cand)
+            for name in names:
+                rel = os.path.join("bin", folder, name) if folder else os.path.join("bin", name)
+                cand = os.path.join(root, rel)
+                if os.path.isfile(cand):
+                    return os.path.abspath(cand)
         for folder in folders:
             if folder:
-                hit = _walk_find_exe(os.path.join(root, "bin", folder), target_lower)
+                hit = _walk_find_any_exe(os.path.join(root, "bin", folder), targets_lower)
                 if hit:
                     return hit
-        hit_bin = _walk_find_exe(os.path.join(root, "bin"), target_lower)
+        hit_bin = _walk_find_any_exe(os.path.join(root, "bin"), targets_lower)
         if hit_bin:
             return hit_bin
-
-    # 5: User-configured override saved in preferences
-    prefs = load_user_prefs()
-    tool_paths = prefs.get("tool_paths") or {}
-    key = pref_key or tool_folder
-    override = tool_paths.get(key) or tool_paths.get(tool_folder) or tool_paths.get(exe_name)
-    if isinstance(override, str) and override.strip() and os.path.isfile(override.strip()):
-        return os.path.abspath(override.strip())
 
     return None

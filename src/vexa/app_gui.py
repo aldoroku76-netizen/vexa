@@ -1562,6 +1562,7 @@ class VexaForensicApp(tk.Tk):
             sys_data = BinarySecurityAuditor.audit_system_and_token(
                 pid,
                 progress_cb=lambda msg: self.ui_queue.put(("PROGRESS", (90.0, f"STAGE {stage_idx}/{total_stages}", msg, True))),
+                target_path=path if has_pe else "",
             )
             self.ui_queue.put(("SYSAUDIT_DONE", sys_data))
 
@@ -1590,10 +1591,7 @@ class VexaForensicApp(tk.Tk):
             return
         out = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON Report", "*.json")])
         if out:
-            payload = dict(self.current_report)
-            if self.current_folder_report:
-                payload["folder_triage"] = self.current_folder_report
-            payload["research_continuity"] = BinarySecurityAuditor.build_research_continuity_summary(
+            payload = BinarySecurityAuditor.build_export_payload(
                 self.current_report or None,
                 self.current_folder_report or None,
             )

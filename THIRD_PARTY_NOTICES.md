@@ -10,7 +10,7 @@ or memory-forensics engine orchestrated from the external `bin/` directory.
 | **Detect-It-Easy (`diec`)** | horsicq | MIT License | [https://github.com/horsicq/Detect-It-Easy](https://github.com/horsicq/Detect-It-Easy) |
 | **PE-bear (`PE-bear`, `SIG.txt`, `bearparser`)** | hasherezade | GPL-2.0 License | [https://github.com/hasherezade/pe-bear](https://github.com/hasherezade/pe-bear) |
 | **Capstone Disassembly Engine** (used by PE-bear) | Nguyen Anh Quynh / Capstone Contributors | BSD 3-Clause License | [https://github.com/capstone-engine/capstone](https://github.com/capstone-engine/capstone) |
-| **PE-sieve (`pe-sieve64`)** | hasherezade | BSD 2-Clause License | [https://github.com/hasherezade/pe-sieve](https://github.com/hasherezade/pe-sieve) |
+| **PE-sieve (`pe-sieve64`)** | hasherezade | BSD 2-Clause License | [https://github.com/hasherezade/pe-sieve](https://github.com/hasherezade/pe-sieve) | 
 | **UPX (`upx.exe`)** | Markus Oberhumer, Laszlo Molnar & John Reiser | GPL-2.0 License | [https://github.com/upx/upx](https://github.com/upx/upx) |
 | **Lenis** (`lenis.min.js`, `lenis.css` vendored offline) | Darkroom Engineering | MIT License | [https://github.com/darkroomengineering/lenis](https://github.com/darkroomengineering/lenis) |
 

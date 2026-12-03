@@ -1,7 +1,8 @@
-"""Core DFIR modules for VEXA v4.2.0."""
+"""Core DFIR modules for VEXA v4.3.0."""
 
 from vexa.core.evidence_explainer import ForensicFinding, explain_forensic_findings
 from vexa.core.folder_scanner import has_mz_magic, scan_directory_parallel
+from vexa.core.memory_scanner import resolve_pesieve_executable, run_pesieve_command
 from vexa.core.mitre_mapper import map_to_mitre_attack
 from vexa.core.orchestrator import ENGINE_SPECS, engine_status, launch_pebear_process, resolve_engine
 from vexa.core.report_exporter import (
@@ -33,6 +34,8 @@ __all__ = [
     "launch_pebear_process",
     "map_to_mitre_attack",
     "resolve_engine",
+    "resolve_pesieve_executable",
+    "run_pesieve_command",
     "scan_directory_parallel",
     "scan_single_byte_xor",
     "static_unpack_upx_and_diff",

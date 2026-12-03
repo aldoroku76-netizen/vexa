@@ -1,4 +1,4 @@
-"""Native Windows WebView2 bridge for VEXA v4.2.0 Enterprise Digital Forensics Hub."""
+"""Native Windows WebView2 bridge for VEXA v4.3.0 Enterprise Digital Forensics Hub."""
 
 import json
 import os
@@ -142,7 +142,7 @@ class VexaWebApi:
 
     def get_initial_state(self) -> Dict[str, Any]:
         return {
-            "version": "4.2.0",
+            "version": "4.3.0",
             "author": "Timotius",
             "custody": self.custody,
             "prefs": self.get_preferences(),
@@ -318,6 +318,7 @@ class VexaWebApi:
             sys_res = auditor_cls.audit_system_and_token(
                 pid,
                 progress_cb=lambda msg: self._emit_progress(4, 88.0, "STAGE 4/5", msg, True),
+                target_path=clean_pe,
             )
 
             self._emit_progress(5, 95.0, "STAGE 5/5", "Layer 5: Correlating Explainable Evidence, MITRE & DRM Matrix...", True)
@@ -326,6 +327,7 @@ class VexaWebApi:
                 hdr_res,
                 pesieve_res if pid is not None else None,
                 sys_res,
+                string_iocs=iocs_res,
             )
             mitre_res = mitre_fn(static_res, hdr_res, pesieve_res, sys_res)
             findings_res = explain_fn(static_res, hdr_res, iocs_res, pesieve_res, sys_res, None)
@@ -547,22 +549,20 @@ class VexaWebApi:
         if not out_path.lower().endswith(ext):
             out_path += ext
 
-        combined = dict(self.current_report)
-        if self.current_folder_report:
-            combined["folder_triage"] = self.current_folder_report
-        combined["research_continuity"] = auditor_cls.build_research_continuity_summary(
+        combined = auditor_cls.build_export_payload(
             self.current_report or None,
             self.current_folder_report or None,
+            custody=self.custody,
         )
 
         try:
             if fmt_l == "html":
-                saved = html_export_fn(out_path, combined, custody=self.custody)
+                saved = html_export_fn(out_path, combined, custody=combined.get("custody") or self.custody)
             elif fmt_l == "csv":
                 saved = csv_export_fn(out_path, combined)
             else:
                 with open(out_path, "w", encoding="utf-8") as fh:
-                    json.dump({"custody": self.custody, **combined}, fh, indent=2)
+                    json.dump(combined, fh, indent=2)
                 saved = os.path.abspath(out_path)
             return {"ok": True, "path": saved}
         except OSError as exc:
@@ -570,7 +570,7 @@ class VexaWebApi:
 
 
 def launch_webview_gui() -> None:
-    """Launch the VEXA v4.2.0 WebView2 Enterprise Digital Forensics Hub."""
+    """Launch the VEXA v4.3.0 WebView2 Enterprise Digital Forensics Hub."""
     import webview
     from webview.dom import DOMEventHandler
 
@@ -581,7 +581,7 @@ def launch_webview_gui() -> None:
     ico_path = get_resource_path(os.path.join("assets", "vexa_logo.ico"))
 
     window = webview.create_window(
-        title="VEXA v4.2.0 // Enterprise Digital Forensics Hub",
+        title="VEXA v4.3.0 // Enterprise Digital Forensics Hub",
         url=index_url,
         js_api=api,
         width=1360,
